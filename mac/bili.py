@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -201,30 +202,43 @@ def verify(ffmpeg, path):
 
 RECEIPTS = 'ClipLoom-回执'
 CHUNK = 1024 * 1024
+CHANGED = '本次选择的文件已更改或不可用，未确认本次回执。请检查后重试。'
 
 
-def file_record(path):
+def signature(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def media_stamp(path):
+    """Local identity only. Never serialize the stamp or the parent path."""
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and not path.parent.is_symlink():
+            return signature(info)
+    except OSError:
+        pass
+    raise Stop(CHANGED)
+
+
+def file_record(path, expected=None):
     """Hash the final MP4 in bounded chunks, including on a local rerun."""
-    message = '计算摘要时文件已更改或不可用，未生成本次回执。'
-    if path.is_symlink() or not path.is_file():
-        raise Stop(message)
+    if expected is None:
+        expected = media_stamp(path)
     digest = hashlib.sha256()
     size = 0
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
-        start = os.fstat(stream.fileno())
+        if signature(os.fstat(stream.fileno())) != expected:
+            raise Stop(CHANGED)
         while chunk := stream.read(CHUNK):
             digest.update(chunk)
             size += len(chunk)
         end = os.fstat(stream.fileno())
-    current = path.lstat()
-    def signature(s):
-        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
-    if not size or size != start.st_size or not signature(start) == signature(end) == signature(current):
-        raise Stop(message)
+    if not size or size != end.st_size or not expected == signature(end) == media_stamp(path):
+        raise Stop(CHANGED)
     return {'name': path.name, 'bytes': size, 'sha256': digest.hexdigest()}
 
 
-def save_receipt(root, uid, records):
+def save_receipt(root, uid, records, *, recheck=None):
     """Publish only a complete selection. Caller holds the archive lock."""
     if not records or not re.fullmatch(UID, uid):
         raise Stop('没有可生成回执的已验证文件。')
@@ -239,6 +253,8 @@ def save_receipt(root, uid, records):
     if output.is_symlink() or output.exists():
         if (not output.is_symlink() and output.is_file() and output.stat().st_size == len(data)
                 and output.read_bytes() == data):
+            if recheck is not None:
+                recheck()
             return output
         raise Stop('回执文件存在冲突，原件和媒体均已保留。')
     # Keep a partial write out of the set of readable JSON snapshots.
@@ -249,6 +265,8 @@ def save_receipt(root, uid, records):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
+        if recheck is not None:
+            recheck()
         os.replace(pending, output)
     finally:
         if pending:
@@ -264,6 +282,7 @@ class Downloads:
         self.client = None
         self.added = self.skipped = 0
         self.records = {}
+        self.stamps = {}
         self.last = 0
 
     def progress(self, data):
@@ -279,8 +298,17 @@ class Downloads:
     def check_file(self, filename):
         if Path(filename) != self.target:
             raise Stop('输出路径异常，已停止。')
+        stamp = media_stamp(self.target)
         verify(self.ffmpeg, self.target)
-        self.checked = True
+        if stamp != media_stamp(self.target):
+            raise Stop(CHANGED)
+        self.checked = stamp
+
+    def recheck_selection(self):
+        # Earlier parts may change while a later upload is being processed.
+        for path, stamp in self.stamps.items():
+            if media_stamp(path) != stamp:
+                raise Stop(CHANGED)
 
     def save(self, info, uid, vid):
         folder = self.root / ('UID_' + uid)
@@ -294,9 +322,9 @@ class Downloads:
                         progress_hooks=[self.progress], post_hooks=[self.check_file])
             self.client = self.driver(opts)
         self.target = folder / (vid + '.mp4')
-        self.checked = False
+        self.checked = None
         if self.target.exists():
-            verify(self.ffmpeg, self.target)
+            self.check_file(self.target)
             if not self.client.in_download_archive(info):
                 self.client.record_download_archive(info)
             self.skipped += 1
@@ -311,7 +339,8 @@ class Downloads:
             self.added += 1
             print(f'音画初检通过 · {vid}')
         print('正在计算本地文件 SHA-256。')
-        self.records[self.target.name] = file_record(self.target)
+        self.records[self.target.name] = file_record(self.target, self.checked)
+        self.stamps[self.target] = self.checked
 
     def close(self):
         if self.client is not None:
@@ -340,7 +369,7 @@ def archive(raw, output, limit, driver, ffmpeg):
                 raise Stop('未找到可归档的普通公开投稿。')
         finally:
             batch.close()
-        saved = save_receipt(root, owner, batch.records)
+        saved = save_receipt(root, owner, batch.records, recheck=batch.recheck_selection)
         print(f'本次回执 · {RECEIPTS}/{saved.name}')
         print(f'完成 · 新增 {batch.added} 个，已有 {batch.skipped} 个。')
 

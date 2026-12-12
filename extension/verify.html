@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ClipLoom · 旧文件核对</title>
+<link rel="stylesheet" href="verify.css">
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-lock" viewBox="0 0 24 24"><path d="M12 3 20 6v6q-1 6-8 9-7-3-8-9V6Z M8 12l3 3 5-6"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 17V6a2 2 0 0 1 2-2h5l2 3h6a2 2 0 0 1 2 2v1M3 18l2-7h17l-2 8H4Z"/></symbol>
+  <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 9V5q0-1 1-1h4m6 0h4q1 0 1 1v4m0 6v4q0 1-1 1h-4m-6 0H5q-1 0-1-1v-4m3-3 3 3 6-6"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 .6 6M4 4v6h6"/></symbol>
+  <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m3 16 6-6 6 6 2-2 4 4M16 9h.1"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3Z"/></symbol>
+  <symbol id="i-live" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="2 3.14"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5ZM14 3v5h5M9 13h6m-6 4h4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="i-cancel" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+</svg>
+<header><div class="wrap top">
+  <div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#10685b"/><path fill="#e4f9b3" d="m6 14 12-7 12 7-12 7z"/><path fill="none" stroke="white" stroke-width="2" d="m7 19 11 6 11-6M7 24l11 6 11-6"/></svg>ClipLoom</div>
+  <span class="safe"><svg class="icon"><use href="#i-lock"/></svg>本机只读</span>
+  <button id="guide-open" class="plain"><svg class="icon"><use href="#i-book"/></svg>使用说明</button>
+</div></header>
+<main class="wrap">
+  <section class="banner" aria-labelledby="title">
+    <div class="copy">
+      <h1 id="title">旧文件核对</h1>
+      <p>读取所选文件，核对归档时留下的 SHA-256 摘要。</p>
+      <div class="buttons">
+        <button class="choose" id="choose"><svg class="icon"><use href="#i-folder"/></svg>选择作者目录</button>
+        <button class="outline" id="sample"><svg class="icon"><use href="#i-reset"/></svg><span>重置示例</span></button>
+      </div>
+    </div>
+    <svg class="art" viewBox="0 0 440 224" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="lines" x1="0" x2="1" y2="1"><stop stop-color="#edffbc"/><stop offset="1" stop-color="#6cdec4"/></linearGradient>
+        <linearGradient id="beam"><stop stop-color="#b7f2c3" stop-opacity="0"/><stop offset=".45" stop-color="#f7ffb0"/><stop offset=".6" stop-color="#f7ffb0"/><stop offset="1" stop-color="#b7f2c3" stop-opacity="0"/></linearGradient>
+        <linearGradient id="light" x2="0" y2="1"><stop stop-color="#d8ffac" stop-opacity="0"/><stop offset="1" stop-color="#d8ffac" stop-opacity=".27"/></linearGradient>
+      </defs>
+      <g stroke="#98e1ba" opacity=".26" stroke-dasharray="2 5">
+        <path d="M239 0v224M0 112h440"/><circle cx="239" cy="112" r="104"/><circle cx="239" cy="112" r="129"/>
+      </g>
+      <g stroke="#c6f8c7" stroke-width="2.5" stroke-linecap="round">
+        <path d="M144 57V37q0-9 9-9h20m132 0h20q9 0 9 9v20m0 110v20q0 9-9 9h-20m-132 0h-20q-9 0-9-9v-20"/>
+      </g>
+      <g stroke="url(#lines)" stroke-width="3.9" stroke-linecap="round">
+        <path d="M195 54q45-35 88 1M178 94q3-23 19-31c35-25 88-13 100 28"/>
+        <path d="M178 106q1 17-7 29m9 13c14-21 2-46 13-64 18-29 60-32 82-11 20 19 9 39 26 51"/>
+        <path d="M303 104q0-18-13-36M187 157c19-25-1-58 25-78 20-15 54-9 64 14 6 13-1 34 28 44"/>
+        <path d="M197 164c16-27 0-56 18-74 14-15 45-13 52 8 4 11 0 37 31 49"/>
+        <path d="M208 171c14-36-2-58 13-74q16-15 30-3m5 9c4 13-1 36 32 53"/>
+        <path d="M220 176c12-26-7-66 14-73 9-3 14 4 14 15m2 11q6 22 29 35"/>
+        <path d="M232 180c8-19 2-45 4-66m4 21q6 23 28 37m-24 6q0-7-1-14m6 0q4 7 9 11"/>
+      </g>
+      <g class="beam">
+        <path d="M117 73h244v45H117z" fill="url(#light)"/>
+        <path d="M80 118h318" stroke="url(#beam)" stroke-width="2.4"/>
+        <circle cx="334" cy="118" r="4" fill="#f6ffc2"/>
+      </g>
+      <g stroke="#a4efc7" opacity=".72"><path d="M64 59h10m-5-5v10m312 92h10m-5-5v10M101 177h7m-3-4v7M378 51h6m-3-3v6"/></g>
+    </svg>
+  </section>
+  <div role="alert" id="error" hidden></div>
+  <section aria-labelledby="list-heading">
+    <div class="row toolbar">
+      <h2 id="list-heading">文件清单</h2><span class="sample" id="source">合成示例</span>
+      <div class="buttons controls">
+        <button class="plain" id="legacy">只选无摘要</button>
+        <button class="outline" id="retry" hidden><svg class="icon"><use href="#i-reset"/></svg>重试所选异常</button>
+        <button class="primary" id="start"><svg class="icon"><use href="#i-scan"/></svg><span>开始核对</span></button>
+        <button class="outline" id="cancel" hidden><svg class="icon"><use href="#i-cancel"/></svg>取消核对</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="row summary">
+        <div class="status"><div id="status" role="status">正在加载示例…</div><div id="hint">只读核对不会改写原清单或媒体。</div></div>
+        <label class="search"><svg class="icon"><use href="#i-search"/></svg><input id="query" type="search" aria-label="搜索文件名" placeholder="搜索文件名" autocomplete="off"></label>
+        <progress hidden id="progress" value="0" max="1" aria-label="读取进度"></progress>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th scope="col"><input type="checkbox" id="all" aria-label="选择所有符合搜索条件的可核对文件"></th>
+            <th scope="col">文件名</th><th scope="col">文件大小</th><th scope="col">历史摘要</th>
+            <th scope="col">核对结果</th><th scope="col"><span class="sr">查看详情</span></th>
+          </tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="row paging"><span id="count"></span>
+        <div class="buttons" id="pages" hidden><button id="back" class="plain">上一页</button><span id="page"></span><button id="forward" class="plain">下一页</button></div>
+      </div>
+    </div>
+    <p class="foot"><svg class="icon"><use href="#i-lock"/></svg>每个文件读取两遍。没有历史摘要时，本次计算只能说明当前内容。</p>
+  </section>
+</main>
+<dialog id="guide" aria-labelledby="guide-title">
+  <div class="row"><h2 id="guide-title">使用说明</h2><button class="plain" id="guide-close" aria-label="关闭说明" autofocus><svg class="icon"><use href="#i-cancel"/></svg></button></div>
+  <h3>1　打开作者目录</h3><p>请先暂停归档，选择直接含有「作品归档清单.json」的目录。只申请读取权限，不读取上次归档保存的目录授权。选择后只加载清单。</p>
+  <h3>2　勾选并开始核对</h3><p>默认不勾选本机文件。「只选无摘要」可选出没有历史摘要的已完成项目。搜索只筛选显示，已选数量包含其他页。未写完的条目不会读取。</p>
+  <h3>3　理解结果</h3><p>分两轮读取所选文件，并检查路径、大小与修改时间是否稳定。点击文件名可查看当前与历史摘要。当前摘要不会写回清单，也不能证明归档时的内容。</p>
+  <h3>4　取消或重试</h3><p>取消会丢弃这轮结果。只重试仍勾选的读取时变化、无法读取或缺失的条目。其余行保留最近一次结果。清单发生变化时请重新选择目录。关闭页面或重置示例会清空本次信息。</p>
+  <h3>示例说明</h3><p>内置样本只有合成字节。实况片段仅改变一个字节，潮汐视频在首次核对的两次读取之间变化，再次读取时稳定。延时仅用于演示取消。</p>
+</dialog>
+<script type="module" src="verify.js"></script>
+</body>
+</html>

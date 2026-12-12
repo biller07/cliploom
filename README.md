@@ -11,6 +11,10 @@
 | Chrome 扩展 | 抖音作者主页的视频、图集、实况片段 | 作品 ID、类型、图序、字节数及修改时间 |
 | Mac 程序 | B 站 UP 主普通公开投稿、单条视频、分 P | UID、视频编号、分 P、文件存在性和音视频开头可解码性 |
 
+**0.4.0 更新**　抖音扩展增加旧文件只读核对。Mac 程序在生成或复用回执前复查整批文件，成功后可在访达定位该次回执。
+
+[下载独立核对页](https://github.com/biller07/cliploom/releases/download/v0.4.0/ClipLoom-Verify-0.4.0.html) · 用桌面 Chrome 打开，直接体验合成示例，无需登录或安装扩展。
+
 **0.3.0 更新**　抖音扩展为新写入的文件计算 SHA-256，Mac 程序在 B 站归档结束后生成本地 SHA-256 回执。两种清单均可用本机 Receipt Lens 检查。
 
 **0.2.1 更新**　当详情页返回的媒体项比主页少，或实况序号不同，保留已知项目并标成待补。新增三项合成回归测试，覆盖缺项、错位和完整恢复。
@@ -32,6 +36,16 @@
   作品归档清单.json
 ```
 
+### 旧文件只读核对
+
+在 Chrome 的扩展管理页打开 ClipLoom 的「扩展程序选项」，也可从进度页的「只读核对已归档文件」进入。已安装的用户替换文件后请重新加载扩展。核对页只在本机运行，不会下载媒体、修复文件或写回清单。
+
+1. 先用内置示例点「开始核对」。展开「雾中灯塔」的实况片段。文件大小和修改时间都没变，完整摘要能发现内容差异。再点「重试所选异常」，观察「潮汐日记」和缺失项有何不同。
+2. 核对自己的文件时，点「选择作者目录」，选择直接包含 `作品归档清单.json` 的文件夹。页面先读取清单。本机文件默认都不选，勾选后才会在核对时读取。待写项会跳过，未列入清单的文件不在检查范围内。
+3. 只有清单原本有可信 SHA-256 且本次内容和大小都吻合，才显示「历史一致」。没有历史摘要时，新算的摘要只代表本次读取。取消会丢弃本轮结果，重试时只复查仍勾选的异常项。
+
+核对每个稳定文件会读取两遍，每次处理至多 512 KiB。仅支持第 1 版、至多 32 MiB 的清单以及同层文件。核对期间请勿编辑文件。两遍间被改动又恢复、第二遍后才被替换且属性未变的文件仍可能漏检。浏览器仅在选择目录时请求读取授权，单文件工具需要支持目录选择的浏览器。
+
 ## B 站 · Mac 程序
 
 在配备 Swift 命令行工具、Python 3.10+ 和 pip 的 Mac 上运行一次构建。脚本从 PyPI 安装锁定版本的依赖到独立的 App 资源目录，调用系统里的 Python。优先寻找 Apple Silicon Homebrew 安装位置，其次是 /usr/local/bin/python3。
@@ -47,7 +61,9 @@ open build/ClipLoom.app
 
 ### 如何确认两次保存的内容一致
 
-任务成功结束后点「查看回执」。所选目录中的 `ClipLoom-回执` 保存本次选择范围内的文件名、字节数和 SHA-256，文件名包含作者 UID 与摘要前缀。已存在的 MP4 也会在本地重新读取，每次最多读 1 MiB。对相同文件集合和内容复用旧回执，文件内容或选择范围变化时另存新回执。遇到中断或文件变化，不生成本次成功回执，已有媒体仍保留。
+任务成功结束后点「定位回执」，访达会选中本次 JSON。更换目录、重新启动或任务未完成时，点「历史回执」查看已有记录。若刚生成的文件已移走，按钮只打开所在目录。所选目录中的 `ClipLoom-回执` 保存本次选择范围内的文件名、字节数和 SHA-256，文件名包含作者 UID 与摘要前缀。已存在的 MP4 也会在本地重新读取，每次最多读 1 MiB。对相同文件集合和内容复用旧回执，文件内容或选择范围变化时另存新回执。
+
+生成或复用回执前，程序会再次检查本批每个 MP4 的文件标识、大小和时间戳。如果先完成的分 P 在处理后续分 P 时被替换、移走或修改，检测到变化后会停止，保留已有媒体和历史回执。检查文件后可重跑。这一步只读取文件属性，不会再读一遍全部视频。检查无法锁定整个目录或阻止后续编辑，请尽量避免在归档过程中修改这些文件。
 
 用 [Receipt Lens](https://github.com/biller07/astra-project-lab/tree/main/receipt-lens) 的本地「回执对比」打开两份 JSON。请选同一作者、同一范围。只下载某个分 P 时，未列出的其他分 P 可能只是未选中。两次摘要相同只能证明两次读取的内容一致，不能判断第一次下载是否完整。回执包含本地作品标识，妥善保管，不要公开。
 
@@ -65,10 +81,14 @@ open build/ClipLoom.app
 ```sh
 V4_WIDE=1 node --experimental-vm-modules --test tests/*.test.mjs
 node tests/offline.cjs
+node tests/build-verify.mjs --build
+node tests/verify-browser.cjs
 python3 -m venv .venv
 .venv/bin/python -m pip install -r mac/requirements.txt
 .venv/bin/python -m unittest discover -s mac -p 'test_*.py' -v
 ```
+
+独立核对页可从已审核的扩展源码重建。执行 `node tests/build-verify.mjs --build`会在 `build/` 生成 `ClipLoom-Verify-0.4.0.html`。仅运行 `node tests/build-verify.mjs` 可核对该文件是否与当前源码一致。
 
 在合成测试中，两项首次保存、重复归档、删一项补缺和遇验证暂停的新增请求数依次为 **2、0、1、0**。Chrome 将实际写入的两份样本回读并用 Web Crypto 核对摘要。设置 `V4_WIDE=1` 可运行 512 MiB 加 61 字节的长度进位测试。B 站测试会在本机生成音画，模拟传输并真正合并两段分 P。测试结果只说明本地流程的行为。当前版本没有真实账号全量归档的验证结论。
 
@@ -76,4 +96,4 @@ python3 -m venv .venv
 
 ## English quick start
 
-ClipLoom is a local archive tool for media you own or have permission to save. Load `extension/` as an unpacked Chrome extension for Douyin profiles. On macOS, run `bash mac/build.sh` and open `build/ClipLoom.app` for public Bilibili uploads. Paste a full profile or video URL, select the batch size and start. The interface is in Chinese. Tests use synthetic data. Website changes and access restrictions can prevent downloads.
+ClipLoom is a local archive tool for media you own or have permission to save. Load `extension/` as an unpacked Chrome extension for Douyin profiles. On macOS, run `bash mac/build.sh` and open `build/ClipLoom.app` for public Bilibili uploads. Paste a full profile or video URL, select the batch size and start. Open the extension options to verify selected existing files without editing them. The standalone HTML release includes a synthetic demo. Matching the original content requires a trusted historical digest. The interface is in Chinese. Tests use synthetic data. Website changes and access restrictions can prevent downloads.

@@ -8,6 +8,26 @@ func allowed(_ value: String) -> Bool {
     [authorPath, videoPath].contains { value.range(of:$0, options:.regularExpression) != nil }
 }
 
+func validReceiptName(_ name: String) -> Bool {
+    name.range(of:#"\AUID_[1-9][0-9]{0,19}-[0-9a-f]{20}[.]json\z"#,
+               options:.regularExpression) != nil
+}
+
+func receiptName(_ line: String) -> String? {
+    let prefix = "本次回执 · ClipLoom-回执/"
+    guard line.hasPrefix(prefix) else { return nil }
+    let name = String(line.dropFirst(prefix.count))
+    return validReceiptName(name) ? name : nil
+}
+
+func receiptTarget(in folder: URL, name: String?) -> URL? {
+    guard let name, validReceiptName(name) else { return nil }
+    let path = folder.appendingPathComponent(name, isDirectory:false)
+    guard let props = try? path.resourceValues(forKeys:[.isRegularFileKey, .isSymbolicLinkKey]),
+          props.isRegularFile == true, props.isSymbolicLink == false else { return nil }
+    return path
+}
+
 final class Job: ObservableObject {
     @Published var address = ""
     @Published var limit = 5
@@ -15,6 +35,8 @@ final class Job: ObservableObject {
     @Published var lines = ["准备好了。请只保存自己拥有或获准归档的作品。"]
     @Published var busy = false
     @Published var stopping = false
+    @Published private(set) var lastReceipt: String?
+    private var pendingReceipt: String?
     var process: Process?
     var url: String { address.trimmingCharacters(in:.whitespacesAndNewlines) }
     func choose() {
@@ -23,7 +45,10 @@ final class Job: ObservableObject {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "保存到这里"
-        if panel.runModal() == .OK, let folder = panel.url { directory = folder }
+        if panel.runModal() == .OK, let folder = panel.url, directory != folder {
+            lastReceipt = nil
+            directory = folder
+        }
     }
     func stop() {
         guard let p = process, p.isRunning else { return }
@@ -35,6 +60,8 @@ final class Job: ObservableObject {
     }
     func start() {
         guard !busy && allowed(url) else { return }
+        lastReceipt = nil
+        pendingReceipt = nil
         let p = Process(), pipe = Pipe()
         guard let python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"].first(where: {
             FileManager.default.isExecutableFile(atPath:$0)
@@ -58,7 +85,10 @@ final class Job: ObservableObject {
             func show(_ line:String) {
                 let clean = String(line.trimmingCharacters(in:.whitespacesAndNewlines).prefix(220))
                 if !clean.isEmpty {
-                    DispatchQueue.main.async { self.lines = Array((self.lines + [clean]).suffix(6)) }
+                    DispatchQueue.main.async {
+                        if let name = receiptName(clean) { self.pendingReceipt = name }
+                        self.lines = Array((self.lines + [clean]).suffix(6))
+                    }
                 }
             }
             while true {
@@ -76,6 +106,8 @@ final class Job: ObservableObject {
                 let state = self.stopping ? "已停止，可用相同链接和目录继续。" :
                     (p.terminationStatus == 0 ? "本次任务已结束。" : "任务未完成，请查看上方提示。")
                 self.lines = Array((self.lines + [state]).suffix(6))
+                if !self.stopping && p.terminationStatus == 0 { self.lastReceipt = self.pendingReceipt }
+                self.pendingReceipt = nil
                 self.busy = false
                 self.stopping = false
                 self.process = nil
@@ -101,7 +133,7 @@ struct Desk: View {
                 Image(systemName:"square.stack.3d.up.fill").font(.title).foregroundColor(mint)
                 Text("ClipLoom").font(.system(size:25,weight:.bold,design:.rounded))
                 Spacer()
-                Text("本地归档  /  0.3").font(.caption).foregroundColor(.secondary)
+                Text("本地归档  /  0.4").font(.caption).foregroundColor(.secondary)
             }
             Picker("平台",selection:$mode) {
                 Text("B 站  ·  投稿与单片").tag(0)
@@ -140,10 +172,15 @@ struct Desk: View {
                     if job.busy { ProgressView().controlSize(.small) }
                     Button("打开目录") { NSWorkspace.shared.open(job.directory) }
                         .disabled(!FileManager.default.fileExists(atPath:job.directory.path))
-                    Button("查看回执") {
-                        if let folder = receipts { NSWorkspace.shared.open(folder) }
-                    }.disabled(receipts == nil)
-                     .help("完成归档后可查看本机的 SHA-256 文件清单")
+                    Button(job.lastReceipt == nil ? "历史回执" : "定位回执") {
+                        guard let folder = receipts else { return }
+                        if let file = receiptTarget(in:folder, name:job.lastReceipt) {
+                            NSWorkspace.shared.activateFileViewerSelecting([file])
+                        } else {
+                            NSWorkspace.shared.open(folder)
+                        }
+                    }.disabled(job.busy || receipts == nil)
+                     .help("成功后在访达中选中本次回执，其他情况下打开历史回执目录")
                     Spacer()
                     if job.busy {
                         Button(job.stopping ? "正在停止…" : "停止"){ job.stop() }.disabled(job.stopping)
@@ -197,7 +234,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             precondition(allowed("https://www.bilibili.com/video/BV1234567890/?p=2"))
             precondition(!allowed("https://space.bilibili.com.invalid/123"))
             precondition(!allowed("https://www.bilibili.com/video/../"))
-            print("URL checks OK")
+            let prefix = "本次回执 · ClipLoom-回执/"
+            let name = "UID_42-0123456789abcdef0123.json"
+            precondition(receiptName(prefix + name) == name)
+            for invalid in [name, prefix + "../" + name, prefix + name + ".bak",
+                            prefix + name + "\n", prefix + "UID_42-short.json"] {
+                precondition(receiptName(invalid) == nil)
+            }
+            print("URL and receipt name checks OK")
             return
         }
         let app = NSApplication.shared

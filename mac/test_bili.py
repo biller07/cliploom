@@ -3,11 +3,12 @@ from contextlib import redirect_stdout
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import bili
 
@@ -79,6 +80,91 @@ class Safety(unittest.TestCase):
 
 
 class ReceiptTests(unittest.TestCase):
+    def run_pair(self, root, between=lambda _: None, on_verify=lambda _: None):
+        """Exercise the real archive loop with two existing synthetic parts."""
+        folder = root / 'UID_42'
+        folder.mkdir(exist_ok=True)
+        first = folder / (SAMPLE + '_p1.mp4')
+        for index in ('1', '2'):
+            path = folder / (SAMPLE + '_p' + index + '.mp4')
+            if not path.exists():
+                path.write_bytes(b'sample-' + index.encode())
+
+        def playlist(*args):
+            yield URL + '?p=1', sample('1')
+            between(first)
+            yield URL + '?p=2', sample('2')
+
+        output = io.StringIO()
+        with patch.object(bili, 'parts', playlist), \
+             patch.object(bili, 'verify', lambda _, p: on_verify(p)), redirect_stdout(output):
+            try:
+                bili.archive(URL, root, 1, MagicMock(), None)
+            except bili.Stop:
+                self.assertNotIn('本次回执', output.getvalue())
+                self.assertNotIn('完成 ·', output.getvalue())
+                raise
+        self.assertIn('完成 ·', output.getvalue())
+
+    @staticmethod
+    def replace_part(path):
+        before = path.stat()
+        temp = path.with_suffix('.new')
+        temp.write_bytes(b'changed!')
+        os.utime(temp, ns=(before.st_atime_ns, before.st_mtime_ns))
+        temp.replace(path)
+
+    def test_early_part_changes_during_later_part(self):
+        for action in ('replace', 'remove', 'append'):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                def mutate(p):
+                    if action == 'remove':
+                        p.unlink()
+                    elif action == 'append':
+                        p.write_bytes(p.read_bytes() + b'!')
+                    else:
+                        self.replace_part(p)
+                with self.assertRaises(bili.Stop):
+                    self.run_pair(root, between=mutate)
+                self.assertFalse(list((root / bili.RECEIPTS).glob('*.json')))
+                self.run_pair(root)
+                receipt, = (root / bili.RECEIPTS).glob('*.json')
+                for row in json.loads(receipt.read_bytes())['files']:
+                    actual = (root / 'UID_42' / row['name']).read_bytes()
+                    self.assertEqual(row['sha256'], hashlib.sha256(actual).hexdigest())
+
+    def test_no_reuse_of_stale_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.run_pair(root)
+            original, = (root / bili.RECEIPTS).glob('*.json')
+            data = original.read_bytes()
+            with self.assertRaises(bili.Stop):
+                self.run_pair(root, between=self.replace_part)
+            self.assertEqual(original.read_bytes(), data)
+            self.assertEqual(list((root / bili.RECEIPTS).glob('*.json')), [original])
+
+    def test_change_during_decode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(bili.Stop):
+                self.run_pair(root, on_verify=self.replace_part)
+            self.assertFalse(list((root / bili.RECEIPTS).glob('*.json')))
+
+    def test_change_while_flushing_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / 'UID_42' / (SAMPLE + '_p1.mp4')
+            flush = os.fsync
+            def delayed(fd):
+                flush(fd)
+                self.replace_part(first)
+            with patch.object(bili.os, 'fsync', delayed), self.assertRaises(bili.Stop):
+                self.run_pair(root)
+            self.assertEqual(list((root / bili.RECEIPTS).iterdir()), [])
+            self.assertEqual(first.read_bytes(), b'changed!')
+
     def test_hash_boundaries_and_equal_length_change(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'fixture.mp4'
@@ -144,7 +230,6 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(p.read_bytes(), b'fixture')
 
     def test_stopped_batch_has_no_success_snapshot(self):
-        from unittest.mock import MagicMock
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with patch.object(bili, 'parts', return_value=[(URL, sample()), (URL, sample())]), \
