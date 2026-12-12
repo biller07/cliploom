@@ -431,7 +431,7 @@ struct Desk: View {
                 Image(systemName:"square.stack.3d.up.fill").font(.title).foregroundColor(mint)
                 Text("ClipLoom").font(.system(size:25,weight:.bold,design:.rounded))
                 Spacer()
-                Text("本地归档  /  0.6").font(.caption).foregroundColor(.secondary)
+                Text("本地归档  /  0.7").font(.caption).foregroundColor(.secondary)
             }
             Picker("平台",selection:$mode) {
                 Text("B 站  ·  投稿与单片").tag(0)

@@ -29,26 +29,30 @@ export function format(bytes, type) {
   throw Error('返回内容与预期媒体格式不符')
 }
 
-export async function loadJSON(dir, name) {
-  try {
-    const file = await (await dir.getFileHandle(name)).getFile()
-    return JSON.parse(await file.text())
-  } catch (e) {
-    if (e.name === 'NotFoundError') return null
-    throw e
-  }
+// Only a lookup miss represents an absent file. A stale handle is a read error.
+async function findFile(dir, name) {
+  try { return await dir.getFileHandle(name) }
+  catch (e) { if (e.name === 'NotFoundError') return null; throw e }
 }
-export async function saveJSON(dir, name, obj) {
-  const file = await dir.getFileHandle(name,{create:true})
+export async function loadJSON(dir, name) {
+  const handle = await findFile(dir,name)
+  if (!handle) return null
+  const data = JSON.parse(await (await handle.getFile()).text())
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('清单格式不正确，未改写。')
+  return data
+}
+export async function saveJSON(dir, name, obj, beforeClose) {
+  const file = await dir.getFileHandle(name,{create:!beforeClose})
   const stream = await file.createWritable()
   try {
     await stream.write(JSON.stringify(obj,null,2))
+    if (beforeClose) await beforeClose()
     await stream.close()
   } catch (e) { await stream.abort().catch(() => {}); throw e }
 }
 export async function stat(dir, name) {
-  try { return await (await dir.getFileHandle(name)).getFile() }
-  catch (e) { if (e.name === 'NotFoundError') return null; throw e }
+  const handle = await findFile(dir,name)
+  return handle ? handle.getFile() : null
 }
 export async function validReceipt(dir, receipt) {
   if (receipt?.pending || !(receipt?.bytes > 0)) return false
@@ -136,7 +140,7 @@ export class Sha256 {
   }
 }
 
-export async function receive(dir, url, slot, reserve) {
+export async function receive(dir, url, slot, reserve, {compare, requireEmpty} = {}) {
   if (!mediaURL(url)) throw Error('作品中的媒体域名尚未支持')
   const stop = new AbortController()
   let timer
@@ -148,21 +152,28 @@ export async function receive(dir, url, slot, reserve) {
   let stream, reader
   try {
     const response = await fetch(url,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:stop.signal})
+    if (response.status === 401 || response.status === 403)
+      throw new DOMException('媒体访问未获授权，已停止。','NotAllowedError')
     if (!mediaURL(response.url) || response.status !== 200 || !response.body) throw Error('媒体请求失败 HTTP ' + response.status)
     reader = response.body.getReader()
     // Bound staging independently of the number and size of network chunks.
     const buffer = new Uint8Array(512 * 1024)
     const digest = new Sha256()
     let used = 0, size = 0, name, handle
+    async function checkTarget() {
+      if (requireEmpty && (await handle.getFile())?.size)
+        throw Error('写入前发现非空同名文件')
+    }
     async function flush() {
       if (!used) return
       const part = buffer.subarray(0, used)
-      await stream.write(new Blob([part]))
+      if (!compare) await stream.write(new Blob([part]))
       digest.update(part)
       used = 0
     }
     while (true) {
       const {value,done} = await reader.read()
+      compare?.check()
       if (done) break
       deadline()
       let offset = 0
@@ -172,11 +183,17 @@ export async function receive(dir, url, slot, reserve) {
         offset += count
         used += count
         size += count
-        if (!stream && used >= 64) {
+        if (!name && used >= 64) {
           const ext = format(buffer.subarray(0, 64), slot.type)
-          name = await reserve(ext)
-          handle = await dir.getFileHandle(name,{create:true})
-          stream = await handle.createWritable()
+          if (compare) {
+            name = compare.name
+            if (!name.endsWith('.' + ext)) throw Error('来源格式已变')
+          } else {
+            name = await reserve(ext)
+            handle = await dir.getFileHandle(name,{create:true})
+            await checkTarget()
+            stream = await handle.createWritable()
+          }
         }
         if (used === buffer.length) await flush()
       }
@@ -189,6 +206,9 @@ export async function receive(dir, url, slot, reserve) {
     const encoding = response.headers.get('content-encoding')
     if ((!encoding || encoding.toLowerCase() === 'identity') &&
         declared != null && Number(declared) !== size) throw Error('传输字节数不完整')
+    // A comparison never reserves a name, opens a writer or returns a completed receipt.
+    if (compare) return {size, digest:digest.hex()}
+    await checkTarget()
     await stream.close()
     stream = null
     const f = await handle.getFile()
