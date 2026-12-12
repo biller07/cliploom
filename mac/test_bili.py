@@ -1,6 +1,8 @@
 """Offline tests. The transport only serves locally generated tones and frames."""
 from contextlib import redirect_stdout
+import hashlib
 import io
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -76,6 +78,83 @@ class Safety(unittest.TestCase):
         self.assertEqual(list(bili.uploads(None, URL, None, 1)), [URL])
 
 
+class ReceiptTests(unittest.TestCase):
+    def test_hash_boundaries_and_equal_length_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'fixture.mp4'
+            for n in (1, bili.CHUNK - 1, bili.CHUNK, bili.CHUNK + 1, bili.CHUNK * 3 + 11):
+                data = b'x' * n
+                path.write_bytes(data)
+                self.assertEqual(bili.file_record(path), {
+                    'name': path.name, 'bytes': n, 'sha256': hashlib.sha256(data).hexdigest()})
+            original = bili.file_record(path)
+            path.write_bytes(b'y' + data[1:])
+            self.assertNotEqual(original['sha256'], bili.file_record(path)['sha256'])
+            self.assertEqual(original['bytes'], bili.file_record(path)['bytes'])
+
+    def test_no_receipt_from_empty_replaced_or_linked_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'fixture.mp4'
+            path.touch()
+            with self.assertRaises(bili.Stop):
+                bili.file_record(path)
+            path.write_bytes(b'sample')
+            alias = Path(tmp) / 'link.mp4'
+            alias.symlink_to(path)
+            with self.assertRaises(bili.Stop):
+                bili.file_record(alias)
+            other = Path(tmp) / 'unrelated.mp4'
+            other.write_bytes(b'sample')
+            with patch.object(Path, 'lstat', return_value=other.stat()), self.assertRaises(bili.Stop):
+                bili.file_record(path)
+
+    def test_stable_order_and_unchanged_old_snapshots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records = {}
+            for name in ['b.mp4', 'a.mp4']:
+                p = root / name
+                p.write_bytes(b'abc')
+                records[name] = bili.file_record(p)
+            path = bili.save_receipt(root, '42', records)
+            reverse = dict(reversed(list(records.items())))
+            self.assertEqual(path, bili.save_receipt(root, '42', reverse))
+            body = path.read_bytes()
+            expected = {'version': 1, 'files': [records['a.mp4'], records['b.mp4']]}
+            self.assertEqual(json.loads(body), expected)
+            p.write_bytes(b'abd')
+            records[p.name] = bili.file_record(p)
+            self.assertNotEqual(path, bili.save_receipt(root, '42', records))
+            self.assertEqual(path.read_bytes(), body)
+            path.write_bytes(b'other')
+            with self.assertRaises(bili.Stop):
+                bili.save_receipt(root, '42', reverse)
+            self.assertEqual(path.read_bytes(), b'other')
+
+    def test_failed_receipt_write_preserves_media(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p = root / 'sample.mp4'
+            p.write_bytes(b'fixture')
+            records = {p.name: bili.file_record(p)}
+            for operation in ('fsync', 'replace'):
+                with patch.object(bili.os, operation, side_effect=OSError), self.assertRaises(OSError):
+                    bili.save_receipt(root, '42', records)
+                self.assertEqual(list((root / bili.RECEIPTS).iterdir()), [])
+                self.assertEqual(p.read_bytes(), b'fixture')
+
+    def test_stopped_batch_has_no_success_snapshot(self):
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(bili, 'parts', return_value=[(URL, sample()), (URL, sample())]), \
+                 patch.object(bili.Downloads, 'save', side_effect=[None, bili.Stop('stop')]), \
+                 patch.object(bili, 'save_receipt') as save, self.assertRaises(bili.Stop):
+                bili.archive(URL, root, 1, MagicMock(), None)
+            save.assert_not_called()
+            self.assertFalse((root / bili.RECEIPTS).exists())
+
+
 class Integration(unittest.TestCase):
     def test_merge_and_resume(self):
         from yt_dlp.networking import Response
@@ -115,12 +194,23 @@ class Integration(unittest.TestCase):
                 names = [SAMPLE + '_p1.mp4', SAMPLE + '_p2.mp4']
                 self.assertEqual(sorted(f.name for f in folder.glob('*.mp4')), names)
                 self.assertEqual(len(calls), 4)
+                receipts = dest / bili.RECEIPTS
+                snapshot, = receipts.glob('*.json')
+                rows = json.loads(snapshot.read_text())['files']
+                self.assertEqual([item['name'] for item in rows], names)
+                for row in rows:
+                    data = (folder / row['name']).read_bytes()
+                    self.assertEqual(row['sha256'], hashlib.sha256(data).hexdigest())
+                    self.assertEqual(row['bytes'], len(data))
                 bili.archive(URL, dest, 1, driver, ffmpeg)
                 self.assertEqual(len(calls), 4)
+                self.assertEqual(list(receipts.glob('*.json')), [snapshot])
                 (folder / names[1]).unlink()
                 bili.archive(URL + '?p=2', dest, 1, driver, ffmpeg)
                 self.assertEqual(len(calls), 6)
                 self.assertTrue((folder / names[1]).exists())
+                single, = [p for p in receipts.glob('*.json') if p != snapshot]
+                self.assertEqual([r['name'] for r in json.loads(single.read_text())['files']], names[1:])
                 (folder / 'alias').symlink_to(Path(tmp))
                 with self.assertRaises(bili.Stop):
                     bili.archive(URL, dest, 0, driver, ffmpeg)

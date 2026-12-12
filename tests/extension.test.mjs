@@ -1,6 +1,7 @@
 // All fixtures are invented. No real media, browser session, disk handles or network.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import { setImmediate as nextTick } from 'node:timers/promises'
@@ -118,7 +119,8 @@ test('streaming spans split headers and flush boundaries, omits credentials and 
   assert.equal(calls[0].init.referrerPolicy, 'no-referrer')
   assert.equal(calls[0].init.signal.aborted, true)
   assert.deepEqual(dir.entries.get('frame.jpg').data, Buffer.concat(chunks))
-  assert.deepEqual(receipt, { name: 'frame.jpg', bytes: size, modified: dir.entries.get('frame.jpg').modified })
+  const sha256 = createHash('sha256').update(Buffer.concat(chunks)).digest('hex')
+  assert.deepEqual(receipt, { name: 'frame.jpg', bytes: size, modified: dir.entries.get('frame.jpg').modified, sha256 })
   assert.doesNotMatch(JSON.stringify(receipt), /mock-secret|https:/)
   assert.equal(await validReceipt(dir, receipt), true)
   assert.equal(dir.aborts, 0)

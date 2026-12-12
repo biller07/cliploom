@@ -86,6 +86,12 @@ final class Job: ObservableObject {
 
 struct Desk: View {
     @ObservedObject var job: Job
+    private var receipts: URL? {
+        let folder = job.directory.appendingPathComponent("ClipLoom-回执", isDirectory:true)
+        guard let props = try? folder.resourceValues(forKeys:[.isDirectoryKey, .isSymbolicLinkKey]),
+              props.isDirectory == true, props.isSymbolicLink == false else { return nil }
+        return folder
+    }
     @State var mode = 0
     @State var copied = false
     private let mint = Color(red:0.04,green:0.42,blue:0.36)
@@ -95,7 +101,7 @@ struct Desk: View {
                 Image(systemName:"square.stack.3d.up.fill").font(.title).foregroundColor(mint)
                 Text("ClipLoom").font(.system(size:25,weight:.bold,design:.rounded))
                 Spacer()
-                Text("本地归档  /  0.2").font(.caption).foregroundColor(.secondary)
+                Text("本地归档  /  0.3").font(.caption).foregroundColor(.secondary)
             }
             Picker("平台",selection:$mode) {
                 Text("B 站  ·  投稿与单片").tag(0)
@@ -134,6 +140,10 @@ struct Desk: View {
                     if job.busy { ProgressView().controlSize(.small) }
                     Button("打开目录") { NSWorkspace.shared.open(job.directory) }
                         .disabled(!FileManager.default.fileExists(atPath:job.directory.path))
+                    Button("查看回执") {
+                        if let folder = receipts { NSWorkspace.shared.open(folder) }
+                    }.disabled(receipts == nil)
+                     .help("完成归档后可查看本机的 SHA-256 文件清单")
                     Spacer()
                     if job.busy {
                         Button(job.stopping ? "正在停止…" : "停止"){ job.stop() }.disabled(job.stopping)

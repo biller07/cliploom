@@ -4,11 +4,14 @@ from __future__ import annotations
 import argparse
 import errno
 import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -196,6 +199,63 @@ def verify(ffmpeg, path):
         raise Stop('音画验证失败，文件保留。请检查后移走异常文件再重试。')
 
 
+RECEIPTS = 'ClipLoom-回执'
+CHUNK = 1024 * 1024
+
+
+def file_record(path):
+    """Hash the final MP4 in bounded chunks, including on a local rerun."""
+    message = '计算摘要时文件已更改或不可用，未生成本次回执。'
+    if path.is_symlink() or not path.is_file():
+        raise Stop(message)
+    digest = hashlib.sha256()
+    size = 0
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+        start = os.fstat(stream.fileno())
+        while chunk := stream.read(CHUNK):
+            digest.update(chunk)
+            size += len(chunk)
+        end = os.fstat(stream.fileno())
+    current = path.lstat()
+    def signature(s):
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+    if not size or size != start.st_size or not signature(start) == signature(end) == signature(current):
+        raise Stop(message)
+    return {'name': path.name, 'bytes': size, 'sha256': digest.hexdigest()}
+
+
+def save_receipt(root, uid, records):
+    """Publish only a complete selection. Caller holds the archive lock."""
+    if not records or not re.fullmatch(UID, uid):
+        raise Stop('没有可生成回执的已验证文件。')
+    ordered = [records[key] for key in sorted(records)]
+    data = (json.dumps({'version': 1, 'files': ordered}, indent=2) + '\n').encode('utf-8')
+    suffix = hashlib.sha256(data).hexdigest()[:20]
+    folder = root / RECEIPTS
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise Stop('回执目录不可用，媒体已保留。')
+    folder.mkdir(mode=0o700, exist_ok=True)
+    output = folder / f'UID_{uid}-{suffix}.json'
+    if output.is_symlink() or output.exists():
+        if (not output.is_symlink() and output.is_file() and output.stat().st_size == len(data)
+                and output.read_bytes() == data):
+            return output
+        raise Stop('回执文件存在冲突，原件和媒体均已保留。')
+    # Keep a partial write out of the set of readable JSON snapshots.
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix='.pending-', delete=False) as stream:
+            pending = Path(stream.name)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(pending, output)
+    finally:
+        if pending:
+            pending.unlink(missing_ok=True)
+    return output
+
+
 class Downloads:
     def __init__(self, root, ffmpeg, driver):
         self.root = root
@@ -203,6 +263,7 @@ class Downloads:
         self.driver = driver
         self.client = None
         self.added = self.skipped = 0
+        self.records = {}
         self.last = 0
 
     def progress(self, data):
@@ -240,15 +301,17 @@ class Downloads:
                 self.client.record_download_archive(info)
             self.skipped += 1
             print(f'已存在，音画初检通过 · {vid}')
-            return
-        # A receipt alone is not proof that the local file still exists.
-        from yt_dlp.utils import make_archive_id
-        self.client.archive.discard(make_archive_id('BiliBili', vid))
-        self.client.process_ie_result(info, download=True)
-        if not self.checked or not self.client.in_download_archive(info):
-            raise Stop('未确认合并和归档记录，已停止。')
-        self.added += 1
-        print(f'音画初检通过 · {vid}')
+        else:
+            # A receipt alone is not proof that the local file still exists.
+            from yt_dlp.utils import make_archive_id
+            self.client.archive.discard(make_archive_id('BiliBili', vid))
+            self.client.process_ie_result(info, download=True)
+            if not self.checked or not self.client.in_download_archive(info):
+                raise Stop('未确认合并和归档记录，已停止。')
+            self.added += 1
+            print(f'音画初检通过 · {vid}')
+        print('正在计算本地文件 SHA-256。')
+        self.records[self.target.name] = file_record(self.target)
 
     def close(self):
         if self.client is not None:
@@ -275,9 +338,11 @@ def archive(raw, output, limit, driver, ffmpeg):
                         batch.save(info, owner, vid)
             if not batch.added + batch.skipped:
                 raise Stop('未找到可归档的普通公开投稿。')
-            print(f'完成 · 新增 {batch.added} 个，已有 {batch.skipped} 个。')
         finally:
             batch.close()
+        saved = save_receipt(root, owner, batch.records)
+        print(f'本次回执 · {RECEIPTS}/{saved.name}')
+        print(f'完成 · 新增 {batch.added} 个，已有 {batch.skipped} 个。')
 
 
 class Parser(argparse.ArgumentParser):

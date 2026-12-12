@@ -99,6 +99,12 @@ async function saveSlot(dir, book, p, slot, checkpoint) {
   const key = [p.id,slot.type,slot.index].join('_')
   const old = book.files[key]
   if (await validReceipt(dir,old)) return
+  // An invalidated digest must not survive a failure before the new header arrives.
+  // Let reserve() allocate a fresh name without claiming an existing file.
+  if (old?.sha256 !== undefined) {
+    delete book.files[key]
+    await checkpoint()
+  }
   const labels = {photo:'图',live:'实况',video:'视频'}
   const stem = safeName(p.title) + '_' + p.id + '_' + labels[slot.type] + String(slot.index).padStart(3,'0')
   async function reserve(ext) {
