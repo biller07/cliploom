@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ClipLoom · 抖音主页归档",
   "description": "一键归档获准保存的主页视频、图集与实况。清单保存在本机，支持暂停和补缺。",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "minimum_chrome_version": "111",
   "permissions": [
     "scripting",

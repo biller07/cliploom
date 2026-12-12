@@ -11,6 +11,8 @@
 | Chrome 扩展 | 抖音作者主页的视频、图集、实况片段 | 作品 ID、类型、图序、字节数及修改时间 |
 | Mac 程序 | B 站 UP 主普通公开投稿、单条视频、分 P | UID、视频编号、分 P、文件存在性和音视频开头可解码性 |
 
+**0.2.1 更新**　当详情页返回的媒体项比主页少，或实况序号不同，保留已知项目并标成待补。新增三项合成回归测试，覆盖缺项、错位和完整恢复。
+
 ## 抖音 · 装一次，主页点一下
 
 1. 下载本仓库源码并解压。在电脑 Chrome 111 或更新版本中打开 `chrome://extensions`，开启开发者模式，选择“加载已解压的扩展程序”，选 **extension** 文件夹。保持该目录位置不变。已装相近功能的旧扩展时，请先停用旧版。
@@ -51,7 +53,7 @@ open build/ClipLoom.app
 使用 Node 22+。如需测试完整扩展进度页，另装 Playwright 与 Chrome。浏览器测试只使用拦截的模拟响应及临时目录，未装入日常浏览器。
 
 ```sh
-node --test tests/*.test.mjs
+node --experimental-vm-modules --test tests/*.test.mjs
 node tests/offline.cjs
 python3 -m venv .venv
 .venv/bin/python -m pip install -r mac/requirements.txt

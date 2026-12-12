@@ -165,7 +165,14 @@ async function archive() {
     const issues = []
     guard()
     if (!complete(p)) {
-      try { p = await lookup(p.id,p.route || 'video') }
+      try {
+        const detail = await lookup(p.id,p.route || 'video')
+        const key = ({type,index}) => type + ':' + index
+        const keys = new Set(detail.media.map(key))
+        const missing = p.media.find(m => !keys.has(key(m)))
+        if (missing) throw Error('详情缺少主页列出的媒体 ' + missing.type + ' ' + missing.index)
+        p = detail
+      }
       catch (e) {
         guard()
         if (e.message.includes('验证')) throw e
