@@ -29,6 +29,135 @@ func receiptTarget(in folder: URL, name: String?) -> URL? {
     return path
 }
 
+// MARK: - Read-only preview
+struct ReceiptPreview {
+    struct Row: Identifiable {
+        let id: String // Exact native file identity inside this one receipt.
+        let status: String
+        var bv: String { String(id.prefix(12)) }
+        var number: Int? { Int(id.dropLast(4).dropFirst(14)) }
+        var part: String { number.map { "P\($0)" } ?? "无分 P 标记" }
+        var label: String { ["不符":"内容不符", "未确认":"无法确认"][status] ?? status }
+        var advice: String {
+            switch status {
+            case "缺失": return "可补缺，先核实位置和授权"
+            case "不符": return "保留原件，复查大小与内容"
+            case "未确认": return "检查文件类型和权限后重试"
+            case "一致": return "无需补缺"
+            default: return "未核对，文件现状未知"
+            }
+        }
+    }
+    let rows: [Row]
+    var selected: Int { rows.filter { $0.status != "未选择" }.count }
+    var missing: [Row] { rows.filter { $0.status == "缺失" } }
+    var review: Int { rows.filter { ["不符","未确认"].contains($0.status) }.count }
+    func page(_ index:Int, missingOnly:Bool) -> (rows:ArraySlice<Row>, count:Int) {
+        let visible = missingOnly ? missing : rows
+        let count = max(1, (visible.count + 5) / 6)
+        return (visible.dropFirst(6 * min(max(0,index),count-1)).prefix(6), count)
+    }
+
+    // Only the synthetic example has a known catalogue outside the receipt.
+    init?(example: [Int:String], step: DemoStep) {
+        guard Set(example.keys) == Set(step.selection),
+              example.values.allSatisfy({ ["一致","不符","缺失","未确认"].contains($0) }) else { return nil }
+        rows = (1...3).map { Row(id:DemoStep.name($0),status:example[$0] ?? "未选择") }
+    }
+
+    // Names come from this verification pass. Never reopen a different snapshot,
+    // infer a range from the largest suffix, or use the P number alone as a key.
+    init?(log: [String], exit: Int32) {
+        guard let summary = log.last else { return nil }
+        let labels = ["一致","不符","缺失","未确认"]
+        let progress = log.dropLast().prefix { $0.hasPrefix("只读核对 · ") }
+        var names = Set<String>(), states = [String:String]()
+        for (i,line) in progress.enumerated() {
+            let prefix = "只读核对 · \(i+1) / \(progress.count) · "
+            let file = String(line.dropFirst(prefix.count))
+            guard line.hasPrefix(prefix),
+                  file.range(of:#"\ABV[A-Za-z0-9]{10}(_p[1-9][0-9]{0,5})?[.]mp4\z"#,options:.regularExpression) != nil,
+                  names.insert(file.lowercased()).inserted else { return nil }
+            states[file] = "一致"
+        }
+        guard !states.isEmpty else { return nil }
+        for line in log.dropFirst(progress.count).dropLast() {
+            let fields = line.components(separatedBy:" · ")
+            guard fields.count == 2, labels.dropFirst().contains(fields[0]),
+                  states[fields[1]] == "一致" else { return nil }
+            states[fields[1]] = fields[0]
+        }
+        let counts = labels.map { label in "\(label) " + String(states.values.filter { $0 == label }.count) }
+        guard summary == "仅限此回执 · " + counts.joined(separator:"，"),
+              exit == (log.count == progress.count + 1 ? 0 : 2) else { return nil }
+        rows = states.map { Row(id:$0.key,status:$0.value) }.sorted {
+            $0.bv == $1.bv ? ($0.number ?? 0) < ($1.number ?? 0) : $0.bv < $1.bv
+        }
+    }
+}
+
+struct PreviewPanel: View {
+    let preview: ReceiptPreview
+    @Environment(\.dismiss) private var dismiss
+    @State private var missingOnly = false
+    @State private var index = 0
+    @Environment(\.colorScheme) private var scheme
+    private func ink(_ status: String) -> Color {
+        switch status {
+        case "一致": return scheme == .dark ? .mint : Color(red:0.04,green:0.42,blue:0.36)
+        case "缺失": return scheme == .dark ? .pink : Color(red:0.68,green:0.12,blue:0.15)
+        case "不符","未确认": return scheme == .dark ? .orange : Color(red:0.62,green:0.29,blue:0.03)
+        default: return .secondary
+        }
+    }
+    var body: some View {
+        let page = preview.page(index, missingOnly:missingOnly)
+        VStack(alignment:.leading,spacing:13) {
+            HStack {
+                Label("补缺预览",systemImage:"list.bullet.rectangle").font(.title2.bold())
+                Spacer()
+                Text("只读 · 不下载、不覆盖").foregroundColor(.secondary)
+            }
+            Text("核对范围 \(preview.selected) 项　·　缺失 \(preview.missing.count) 项　·　另需复查 \(preview.review) 项")
+                .font(.headline)
+            Text(preview.selected == preview.rows.count
+                 ? "仅核对此回执列出的文件。未列出的分 P 没有检查，无法推断它们是否存在。"
+                 : "合成示例有 3 个分 P。未选择的项目不在核对范围内，不计入缺失。")
+                .foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            Divider()
+            VStack(spacing:5) {
+                ForEach(page.rows) { row in
+                    HStack(spacing:8) {
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(row.part).font(.body.bold())
+                            Text(row.bv).font(.caption.monospaced()).foregroundColor(.secondary)
+                        }.frame(width:114,alignment:.leading)
+                        Text(row.label).font(.callout.weight(.semibold)).foregroundColor(ink(row.status))
+                            .frame(width:82).padding(.vertical,5)
+                            .background(ink(row.status).opacity(0.09)).cornerRadius(6)
+                        Spacer()
+                        Text(row.advice).font(.callout)
+                    }.accessibilityElement(children:.combine)
+                    Divider()
+                }
+            }
+            Spacer(minLength:0)
+            HStack {
+                Button(missingOnly ? "显示全部" : "只看缺失") { index = 0; missingOnly.toggle() }
+                    .disabled(preview.missing.isEmpty)
+                Spacer()
+                if page.count > 1 {
+                    Button("上一页") { index -= 1 }.disabled(index == 0)
+                    Text("\(index+1) / \(page.count)").monospacedDigit()
+                    Button("下一页") { index += 1 }.disabled(index+1 == page.count)
+                    Spacer()
+                }
+                Button("关闭"){ dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }.padding(21).frame(width:524,height:CGFloat(220 + 45 * min(6,max(2,preview.rows.count))))
+    }
+}
+
 final class Job: ObservableObject {
     @Published var address = ""
     @Published var limit = 5
@@ -47,6 +176,7 @@ final class Job: ObservableObject {
     }
     var receiptToReveal: String? { checkedReceipt?.lastPathComponent ?? lastReceipt }
     @Published private(set) var issues: [String] = []
+    @Published private(set) var preview: ReceiptPreview?
     private var pendingReceipt: String?
     var process: Process?
     var url: String { address.trimmingCharacters(in:.whitespacesAndNewlines) }
@@ -60,6 +190,7 @@ final class Job: ObservableObject {
             lastReceipt = nil
             checkedReceipt = nil
             issues = []
+            preview = nil
             lines = ["已切换归档目录。请选择回执或输入链接。"]
             directory = folder
         }
@@ -96,6 +227,7 @@ final class Job: ObservableObject {
         guard file.isFileURL, validReceiptName(file.lastPathComponent),
               file.deletingLastPathComponent().lastPathComponent == "ClipLoom-回执" else {
             issues = []
+            preview = nil
             checkedReceipt = nil
             lines = ["请选择 ClipLoom-回执目录中的原始 JSON 文件。"]
             return
@@ -106,13 +238,14 @@ final class Job: ObservableObject {
         let checking = receipt != nil
         checkedReceipt = receipt
         issues = []
+        preview = nil
         pendingReceipt = nil
         let p = Process(), pipe = Pipe()
         guard let python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"].first(where: {
             FileManager.default.isExecutableFile(atPath:$0)
         }) else { lines = ["缺少 Python 3.10+，请按 README 重新构建。"]; return }
         p.executableURL = URL(fileURLWithPath:python)
-        let args = receipt.map { ["--verify-receipt",$0.path] } ??
+        let args = receipt.map { ["--preview-receipt",$0.path] } ??
             ["--url",url,"--output",directory.path,"--limit",String(limit)]
         let launcher = checking ? ["-S",resources.appendingPathComponent("bili.py").path]
                                 : [resources.appendingPathComponent("launch.py").path]
@@ -130,12 +263,13 @@ final class Job: ObservableObject {
         lines = [checking ? "正在只读核对所选回执…" : "正在读取公开投稿…"]
         DispatchQueue.global(qos:.userInitiated).async {
             var pending = Data()
-            var findings = [String]()
+            var findings = [String](), log = [String]()
             var lastProgress = -1.0
             func show(_ line:String) {
                 let clean = String(line.trimmingCharacters(in:.whitespacesAndNewlines).prefix(220))
                 if !clean.isEmpty {
                     if checking {
+                        log.append(line)
                         if ["不符 · ","缺失 · ","未确认 · "].contains(where: { clean.hasPrefix($0) }) {
                             findings.append(clean)
                             return
@@ -164,19 +298,18 @@ final class Job: ObservableObject {
             show(String(decoding:pending,as:UTF8.self))
             p.waitUntilExit()
             let completed = findings
+            let report = checking ? ReceiptPreview(log:log,exit:p.terminationStatus) : nil
             DispatchQueue.main.async {
                 let state: String
                 if checking {
-                    let summary = self.lines.last?.hasPrefix("仅限此回执 · ") == true
-                    let consistent = (p.terminationStatus == 0 && completed.isEmpty) ||
-                        (p.terminationStatus == 2 && !completed.isEmpty)
-                    if self.stopping || p.terminationReason != .exit || !consistent || !summary {
+                    if self.stopping || p.terminationReason != .exit || report == nil {
                         self.issues = []
                         if self.stopping { self.lines = [] }
                         state = self.stopping ? "已取消核对。" : "核对未完成，请查看上方提示。"
                     } else {
+                        self.preview = report
                         self.issues = completed
-                        state = p.terminationStatus == 0 ? "回执内所有文件均一致。" : "请查看异常列表。本次未写入文件。"
+                        state = p.terminationStatus == 0 ? "回执内所有文件均一致。" : "请查看补缺预览或异常列表。本次未写入文件。"
                     }
                 } else {
                     state = self.stopping ? "已停止，可用相同链接和目录继续。" :
@@ -208,7 +341,7 @@ enum DemoStep: Int, CaseIterable {
 
     // Construct the canonical v1 snapshot from independent, known-good bytes.
     // No link, selected directory, saved receipt or network client is involved.
-    func prepare(in root: URL) throws -> URL {
+    func prepare(in root: URL, conflict: Bool = false) throws -> URL {
         let folder = root.appendingPathComponent("UID_42", isDirectory:true)
         let receipts = root.appendingPathComponent("ClipLoom-回执", isDirectory:true)
         for path in [folder, receipts] {
@@ -238,6 +371,10 @@ enum DemoStep: Int, CaseIterable {
             var data = bytes(part)
             if altered && part == 3 { data[0] ^= 1 }
             let path = folder.appendingPathComponent(Self.name(part), isDirectory:false)
+            if conflict && part == 2 {
+                try FileManager.default.createDirectory(at:path,withIntermediateDirectories:false)
+                continue
+            }
             try data.write(to:path, options:.withoutOverwriting)
             try FileManager.default.setAttributes([.modificationDate:Date(timeIntervalSince1970:1704067200)], ofItemAtPath:path.path)
         }
@@ -304,10 +441,12 @@ final class ReceiptDemo: ObservableObject {
         if process?.isRunning == true { process?.terminate() }
         if busy || scratch != nil { finish("核对已取消，可重新运行。") }
     }
-    func run(_ next: DemoStep) {
+    @Published private(set) var conflict = false
+    func run(_ next: DemoStep, conflict: Bool = false) {
         guard !busy else { return }
         if scratch != nil { cancel(); guard scratch == nil else { return } }
         step = next
+        self.conflict = conflict
         results = [:]
         let task = Process(), pipe = Pipe()
         do {
@@ -317,7 +456,7 @@ final class ReceiptDemo: ObservableObject {
             let root = try temporaryParent().appendingPathComponent("ClipLoom-Demo-" + UUID().uuidString, isDirectory:true)
             try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
             scratch = root
-            let receipt = try next.prepare(in:root)
+            let receipt = try next.prepare(in:root,conflict:conflict)
             task.executableURL = URL(fileURLWithPath:python)
             task.currentDirectoryURL = root
             task.environment = ["HOME":root.path, "TMPDIR":root.path, "PATH":"/usr/bin:/bin"]
@@ -348,6 +487,7 @@ final class ReceiptDemo: ObservableObject {
 }
 
 struct DemoPanel: View {
+    @State private var showPreview = false
     @ObservedObject var demo: ReceiptDemo
     @Environment(\.colorScheme) private var scheme
     private let mint = Color(red:0.04,green:0.42,blue:0.36)
@@ -376,7 +516,7 @@ struct DemoPanel: View {
                     }.buttonStyle(.plain)
                 }
             }.disabled(demo.busy)
-            Text(demo.step.detail).font(.callout).lineSpacing(3).frame(minHeight:36,alignment:.topLeading)
+            Text(demo.conflict ? "P2 的位置是同名文件夹。试试看，核对器会把它算成缺失吗？" : demo.step.detail).font(.callout).lineSpacing(3).frame(minHeight:36,alignment:.topLeading)
             VStack(spacing:11) {
                 ForEach(1...3,id:\.self) { part in
                     let listed = demo.step.selection.contains(part)
@@ -406,8 +546,17 @@ struct DemoPanel: View {
                     }.buttonStyle(.borderedProminent).tint(mint)
                 }
             }
-            Text("每步独立重建微型样本。只核对回执所列内容，不访问归档目录，也不修复原件。")
-                .font(.caption).foregroundColor(.secondary)
+            HStack {
+                Text("临时样本 · 不访问归档目录，不修复原件。").font(.caption).foregroundColor(.secondary)
+                Spacer()
+                if let report = ReceiptPreview(example:demo.results,step:demo.step) {
+                    if demo.step == .rescan && !demo.conflict {
+                        Button("试试同名文件夹"){ demo.run(.rescan,conflict:true) }
+                    }
+                    Button("补缺预览"){ showPreview = true }
+                        .sheet(isPresented:$showPreview) { PreviewPanel(preview:report) }
+                }
+            }
         }.onDisappear { demo.cancel() }
     }
 }
@@ -424,6 +573,7 @@ struct Desk: View {
     @State var mode = CommandLine.arguments.contains("--demo") ? 2 : 0
     @State var copied = false
     @State private var showIssues = false
+    @State private var showPreview = false
     private let mint = Color(red:0.04,green:0.42,blue:0.36)
     var body: some View {
         VStack(alignment:.leading,spacing:19) {
@@ -431,7 +581,7 @@ struct Desk: View {
                 Image(systemName:"square.stack.3d.up.fill").font(.title).foregroundColor(mint)
                 Text("ClipLoom").font(.system(size:25,weight:.bold,design:.rounded))
                 Spacer()
-                Text("本地归档  /  0.7").font(.caption).foregroundColor(.secondary)
+                Text("本地归档  /  0.8").font(.caption).foregroundColor(.secondary)
             }
             Picker("平台",selection:$mode) {
                 Text("B 站  ·  投稿与单片").tag(0)
@@ -487,6 +637,10 @@ struct Desk: View {
                         }
                     }.disabled(job.busy || receipts == nil)
                      .help("在访达中选中核对或归档的回执，找不到文件时打开对应目录")
+                    if !job.busy, let report = job.preview {
+                        Button("补缺预览"){ showPreview = true }
+                            .sheet(isPresented:$showPreview) { PreviewPanel(preview:report) }
+                    }
                     if !job.busy && !job.issues.isEmpty {
                         Button("异常列表"){ showIssues = true }
                             .sheet(isPresented:$showIssues) {
@@ -574,7 +728,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             precondition(single.verdict(progress + missing + missing + summary,exit:2) == nil)
             precondition(single.verdict(progress + "缺失 · " + DemoStep.name(3) + "\n" + summary,exit:2) == nil)
             precondition(DemoStep.complete.verdict(clean,exit:0) == nil)
-            print("URL, receipt name and demo verdict checks OK")
+            let progressRow = "只读核对 · 1 / 1 · " + DemoStep.name(2)
+            let issueRow = "缺失 · " + DemoStep.name(2)
+            let oneMissing = [progressRow,issueRow,summary]
+            let report = ReceiptPreview(log:oneMissing,exit:2)
+            precondition(report?.selected == 1 && report?.review == 0)
+            precondition(report?.missing.map { $0.part } == ["P2"])
+            precondition(ReceiptPreview(log:oneMissing,exit:0) == nil)
+            precondition(ReceiptPreview(log:[progressRow,summary],exit:2) == nil)
+            precondition(ReceiptPreview(log:[progressRow,"缺失 · " + DemoStep.name(1),summary],exit:2) == nil)
+            print("URL, receipt name, preview and demo verdict checks OK")
             return
         }
         if CommandLine.arguments.contains("--check-demo") {
@@ -582,19 +745,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer { demo.cancel() }
             let expected = [[1:"一致",2:"一致",3:"一致"],[2:"一致"],
                             [1:"缺失",2:"一致",3:"不符"],[1:"一致",2:"一致",3:"一致"]]
-            for step in DemoStep.allCases {
-                demo.run(step)
+            for (step, conflict) in DemoStep.allCases.flatMap({ step in
+                step == .rescan ? [(step,false),(step,true)] : [(step,false)]
+            }) {
+                demo.run(step,conflict:conflict)
                 let deadline = Date().addingTimeInterval(15)
                 while demo.busy && Date() < deadline {
                     RunLoop.current.run(until:Date().addingTimeInterval(0.01))
                 }
-                guard !demo.busy, demo.results == expected[step.rawValue] else {
+                var wanted = expected[step.rawValue]
+                if conflict { wanted[2] = "未确认" }
+                let title = conflict ? "同名文件夹" : step.title
+                guard !demo.busy, demo.results == wanted,
+                      let report = ReceiptPreview(example:demo.results,step:step),
+                      report.selected == wanted.count,
+                      report.review == (conflict ? 2 : step == .rescan ? 1 : 0),
+                      report.page(0,missingOnly:true).rows.map({ $0.part }) == (step == .rescan ? ["P1"] : []) else {
                     demo.cancel()
-                    FileHandle.standardError.write(Data("未通过 · \(step.title)\n".utf8))
+                    FileHandle.standardError.write(Data("未通过 · \(title)\n".utf8))
                     exit(1)
                 }
                 let rows = (1...3).map { "P\($0) " + (demo.results[$0] ?? "未检查") }
-                print(step.title + " · " + rows.joined(separator:" / "))
+                print(title + " · " + rows.joined(separator:" / "))
             }
             return
         }

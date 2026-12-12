@@ -274,7 +274,7 @@ def save_receipt(root, uid, records, *, recheck=None):
     return output
 
 
-def inspect_receipt(receipt):
+def inspect_receipt(receipt, *, preview=False):
     """Check exactly one native receipt against its adjacent UID directory offline."""
     invalid = '请选择原始 ClipLoom-回执目录中未经改名或修改的 B 站回执。'
     receipt = Path(receipt).absolute()
@@ -317,7 +317,7 @@ def inspect_receipt(receipt):
     for number, item in enumerate(payload['files'], 1):
         name = item['name']
         path = folder / name
-        print(f'只读核对 · {number} / {len(names)}')
+        print(f'只读核对 · {number} / {len(names)}' + (f' · {name}' if preview else ''))
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -352,8 +352,8 @@ def inspect_receipt(receipt):
     return rows
 
 
-def check_local(receipt):
-    rows = inspect_receipt(receipt)
+def check_local(receipt, *, preview=False):
+    rows = inspect_receipt(receipt, preview=preview)
     for name, result in rows.items():
         if result != '一致':
             print(f'{result} · {name}')
@@ -477,14 +477,17 @@ def main(argv=None):
         mode.add_argument('--check', action='store_true')
         mode.add_argument('--url')
         mode.add_argument('--verify-receipt')
+        mode.add_argument('--preview-receipt')
         parser.add_argument('--output')
         parser.add_argument('--limit', type=int)
         args = parser.parse_args(argv)
-        verifying = args.verify_receipt is not None
+        preview = args.preview_receipt is not None
+        receipt = args.preview_receipt if preview else args.verify_receipt
+        verifying = receipt is not None
         if verifying:
-            if args.output is not None or args.limit is not None or not args.verify_receipt:
+            if args.output is not None or args.limit is not None or not receipt:
                 raise Stop('只读核对只需选择一份回执。')
-            return check_local(args.verify_receipt)
+            return check_local(receipt, preview=preview)
         if args.check:
             environment()
             print('环境正常 · 投稿、视频解析器和 FFmpeg 均可用。')

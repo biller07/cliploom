@@ -11,6 +11,8 @@
 | Chrome 扩展 | 抖音作者主页的视频、图集、实况片段 | 作品 ID、类型、图序、字节数及修改时间 |
 | Mac 程序 | B 站 UP 主普通公开投稿、单条视频、分 P | UID、视频编号、分 P、文件存在性和音视频开头可解码性 |
 
+**0.8.0 更新**　Mac 版新增「补缺预览」。核对 B 站回执后，按投稿和分 P 查看每项结果。点「只看缺失」就能把找不到的文件与内容变化、无法读取的文件分开。预览不会重新下载或覆盖原件。抖音扩展仅同步版本号，独立核对页功能不变。
+
 **0.7.0 更新**　抖音扩展增加[中断后的单项核对](#文件已保存清单却没写完怎么办)。三篇合成作品中，第二个文件保存后清单写入失败。旧版重启后留下四份媒体，新版经确认后只保留三份。第二项仍需再次接收。扩展权限、B 站归档流程与独立核对页保持不变。
 
 **0.6.0 更新**　Mac 版新增「离线示例」。只查 P2 得到一致，能说明其他分 P 也完好吗？用四步演示自己验证。抖音扩展功能和独立核对页保持不变。
@@ -19,7 +21,7 @@
 
 **0.4.0 更新**　抖音扩展增加旧文件只读核对。Mac 程序在生成或复用回执前复查整批文件，成功后可在访达定位该次回执。
 
-[下载独立核对页](https://github.com/biller07/cliploom/releases/download/v0.7.0/ClipLoom-Verify-0.7.0.html) · 用桌面 Chrome 打开，直接体验合成示例，无需登录或安装扩展。
+[下载独立核对页](https://github.com/biller07/cliploom/releases/download/v0.8.0/ClipLoom-Verify-0.8.0.html) · 用桌面 Chrome 打开，直接体验合成示例，无需登录或安装扩展。
 
 **0.3.0 更新**　抖音扩展为新写入的文件计算 SHA-256，Mac 程序在 B 站归档结束后生成本地 SHA-256 回执。两种清单均可用本机 Receipt Lens 检查。
 
@@ -92,7 +94,9 @@ open build/ClipLoom.app
 
 第二步和第三步的样本完全相同。P1 已缺失，P3 改了一个字节，大小和修改时间没变。单选回执只含 P2，切换到完整回执才会发现另外两个问题。最后一步重新生成正确的样本，演示重新核对的结果。
 
-每一步都在独立的临时目录里放入合成字节，调用与真实回执相同的核对程序。样本不可播放。示例不读取保存目录，也不会修复真实文件。正常结束或取消时清理临时样本，强制退出可能留下临时目录。构建后可用命令行运行同一组测试。
+第三步完成后点「补缺预览」，再点「只看缺失」。列表只剩 P1。关闭预览，点「试试同名文件夹」，再开预览。此时 P2 的位置被文件夹占用，结果变成「无法确认」。P1 仍是唯一的缺失项。
+
+每一步都在独立的临时目录里放入合成字节，调用与真实回执相同的核对程序。样本不可播放。示例不读取保存目录，也不会修复真实文件。正常结束或取消时清理临时样本，强制退出可能留下临时目录。构建后可用命令行依次检查四步示例和同名文件夹分支，并验证每一步「只看缺失」的结果。
 
 ```sh
 build/ClipLoom.app/Contents/MacOS/ClipLoom --check-demo
@@ -102,7 +106,13 @@ build/ClipLoom.app/Contents/MacOS/ClipLoom --check-demo
 
 在 B 站面板点「核对回执…」，选择 `ClipLoom-回执` 中原始的 `UID_数字-摘要前缀.json`。不需要视频链接。程序只核对该回执列出的 MP4，内容在旁边对应的 UID 目录。若回执只列第 1 个分 P，第 2 个分 P 是否还在不影响结论。点「异常列表」查看与回执不符、找不到或不能确认的项目。核对不会发起下载、改写清单或补齐文件。即使在另一个文件夹选择回执，「定位回执」也会指向所选文件，归档目录保持原样。
 
-命令行可运行 `python3 -I -S -B mac/bili.py --verify-receipt "回执文件路径"`。这条命令只需标准库，退出码 0 表示所列文件都匹配，2 表示存在异常，1 表示无法完成核对，130 表示手动中断。保留原始目录关系、文件名和 JSON 格式，仅使用可信的本机回执。摘要前缀用于检查意外改动，无法证明回执来源。上限为 32 MiB。核对无法锁定文件，发现变化请等待文件稳定后重试。
+打开「补缺预览」可逐项查看结果，每页六项。同一投稿的 P2 排在 P10 前。没有分 P 后缀的文件单独标为「无分 P 标记」。普通回执只列本次选中的文件，无从得知完整分 P 数目。只有离线示例知道全部三项，能明确标出「未选择」。
+
+- **缺失** 表示核对时未在指定位置找到文件。确认文件是否移位，以及是否仍有权重新获取。
+- **内容不符** 表示大小或摘要发生变化。保留原件再排查。
+- **无法确认** 包括同名文件夹、符号链接、读取失败或核对中发生变化。检查文件类型、权限和读写状态后再试。
+
+命令行可运行 `python3 -I -S -B mac/bili.py --verify-receipt "回执文件路径"`。把参数改成 `--preview-receipt` 可在每一行进度中查看本次核对的文件名。两种模式都只需标准库，退出码 0 表示所列文件都匹配，2 表示存在异常，1 表示无法完成核对，130 表示手动中断。保留原始目录关系、文件名和 JSON 格式，仅使用可信的本机回执。摘要前缀用于检查意外改动，无法证明回执来源。上限为 32 MiB。核对无法锁定文件，发现变化请等待文件稳定后重试。
 
 ### 如何确认两次保存的内容一致
 
@@ -134,7 +144,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s mac -p 'test_*.py' -v
 ```
 
-独立核对页可从已审核的扩展源码重建。执行 `node tests/build-verify.mjs --build`会在 `build/` 生成 `ClipLoom-Verify-0.7.0.html`。仅运行 `node tests/build-verify.mjs` 可核对该文件是否与当前源码一致。
+独立核对页可从已审核的扩展源码重建。执行 `node tests/build-verify.mjs --build`会在 `build/` 生成 `ClipLoom-Verify-0.8.0.html`。仅运行 `node tests/build-verify.mjs` 可核对该文件是否与当前源码一致。
 
 运行 `node tests/recovery-browser.cjs` 可复验三项合成归档。它在两个独立的 Chrome 临时存储区中测试，第一次在补记后检查只有三次媒体写入，第二次在补记过程中改写清单，检查外部修改是否保留。不会打开系统目录选择器。
 
@@ -144,4 +154,4 @@ python3 -m venv .venv
 
 ## English quick start
 
-ClipLoom is a local archive tool for media you own or have permission to save. Load `extension/` as an unpacked Chrome extension for Douyin profiles. If a local media file was saved but its pending entry never committed, choose 核对这一项并继续 to compare that item with a fresh transfer before updating the receipt. This costs another transfer but avoids writing a second copy when both digests match. On macOS, run `bash mac/build.sh` and open `build/ClipLoom.app` for public Bilibili uploads. Choose 离线示例 for a four-step offline demonstration with synthetic files. To archive your own media, paste a full profile or video URL, select the batch size and start. To check a previous Bilibili batch offline, choose 核对回执… and select its original JSON file. Only the listed files are checked. Open the extension options to verify selected existing files without editing them. The standalone HTML release includes a synthetic demo. Matching the original content requires a trusted historical digest. The interface is in Chinese. Tests use synthetic data. Website changes and access restrictions can prevent downloads.
+ClipLoom is a local archive tool for media you own or have permission to save. Load `extension/` as an unpacked Chrome extension for Douyin profiles. If a local media file was saved but its pending entry never committed, choose 核对这一项并继续 to compare that item with a fresh transfer before updating the receipt. This costs another transfer but avoids writing a second copy when both digests match. On macOS, run `bash mac/build.sh` and open `build/ClipLoom.app` for public Bilibili uploads. Choose 离线示例 for a four-step offline demonstration with synthetic files. To archive your own media, paste a full profile or video URL, select the batch size and start. To check a previous Bilibili batch offline, choose 核对回执… and select its original JSON file. Only the listed files are checked. Choose 补缺预览 and then 只看缺失 to isolate missing files. Mismatches and uncertain results are kept separate. The preview never starts a download or overwrites a file. Open the extension options to verify selected existing files without editing them. The standalone HTML release includes a synthetic demo. Matching the original content requires a trusted historical digest. The interface is in Chinese. Tests use synthetic data. Website changes and access restrictions can prevent downloads.
