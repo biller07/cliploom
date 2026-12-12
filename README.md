@@ -11,11 +11,13 @@
 | Chrome 扩展 | 抖音作者主页的视频、图集、实况片段 | 作品 ID、类型、图序、字节数及修改时间 |
 | Mac 程序 | B 站 UP 主普通公开投稿、单条视频、分 P | UID、视频编号、分 P、文件存在性和音视频开头可解码性 |
 
+**0.6.0 更新**　Mac 版新增「离线示例」。只查 P2 得到一致，能说明其他分 P 也完好吗？用四步演示自己验证。抖音扩展功能和独立核对页保持不变。
+
 **0.5.0 更新**　Mac 版可以用已有的 B 站回执在本地核对分 P，列出所有异常。支持 0.4.0 生成的原始回执。抖音扩展功能与独立核对页沿用上一版。
 
 **0.4.0 更新**　抖音扩展增加旧文件只读核对。Mac 程序在生成或复用回执前复查整批文件，成功后可在访达定位该次回执。
 
-[下载独立核对页](https://github.com/biller07/cliploom/releases/download/v0.5.0/ClipLoom-Verify-0.5.0.html) · 用桌面 Chrome 打开，直接体验合成示例，无需登录或安装扩展。
+[下载独立核对页](https://github.com/biller07/cliploom/releases/download/v0.6.0/ClipLoom-Verify-0.6.0.html) · 用桌面 Chrome 打开，直接体验合成示例，无需登录或安装扩展。
 
 **0.3.0 更新**　抖音扩展为新写入的文件计算 SHA-256，Mac 程序在 B 站归档结束后生成本地 SHA-256 回执。两种清单均可用本机 Receipt Lens 检查。
 
@@ -61,6 +63,29 @@ open build/ClipLoom.app
 
 不识别短链、专享内容、直播或隐藏合集。已有 MP4 的开头音画检测失败会停止，请先把异常文件移到别处，再用同一目录补缺。停止后可以重跑，部分文件能否断点续传取决于上游。程序中的抖音标签提供配套扩展入口。
 
+### 四步体验回执核对
+
+打开 Mac 程序的「离线示例」，点「开始核对」，再点「下一步」。也可以直接选其中一步。无需输入网址、选择文件或登录。
+
+| 操作 | P1 | P2 | P3 |
+| --- | --- | --- | --- |
+| 完整回执 | 一致 | 一致 | 一致 |
+| 只查 P2 | 未检查 | 一致 | 未检查 |
+| 核对全部 | 缺失 | 一致 | 不符 |
+| 恢复重试 | 一致 | 一致 | 一致 |
+
+| 第 2 步 · 只查 P2 | 第 3 步 · 核对全部 |
+| --- | --- |
+| ![P2 一致，其余未检查](docs/demo-single.png) | ![P1 缺失，P2 一致，P3 不符](docs/demo-all.png) |
+
+第二步和第三步的样本完全相同。P1 已缺失，P3 改了一个字节，大小和修改时间没变。单选回执只含 P2，切换到完整回执才会发现另外两个问题。最后一步重新生成正确的样本，演示重新核对的结果。
+
+每一步都在独立的临时目录里放入合成字节，调用与真实回执相同的核对程序。样本不可播放。示例不读取保存目录，也不会修复真实文件。正常结束或取消时清理临时样本，强制退出可能留下临时目录。构建后可用命令行运行同一组测试。
+
+```sh
+build/ClipLoom.app/Contents/MacOS/ClipLoom --check-demo
+```
+
 ### 不联网复查一份 B 站回执
 
 在 B 站面板点「核对回执…」，选择 `ClipLoom-回执` 中原始的 `UID_数字-摘要前缀.json`。不需要视频链接。程序只核对该回执列出的 MP4，内容在旁边对应的 UID 目录。若回执只列第 1 个分 P，第 2 个分 P 是否还在不影响结论。点「异常列表」查看与回执不符、找不到或不能确认的项目。核对不会发起下载、改写清单或补齐文件。即使在另一个文件夹选择回执，「定位回执」也会指向所选文件，归档目录保持原样。
@@ -96,7 +121,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s mac -p 'test_*.py' -v
 ```
 
-独立核对页可从已审核的扩展源码重建。执行 `node tests/build-verify.mjs --build`会在 `build/` 生成 `ClipLoom-Verify-0.5.0.html`。仅运行 `node tests/build-verify.mjs` 可核对该文件是否与当前源码一致。
+独立核对页可从已审核的扩展源码重建。执行 `node tests/build-verify.mjs --build`会在 `build/` 生成 `ClipLoom-Verify-0.6.0.html`。仅运行 `node tests/build-verify.mjs` 可核对该文件是否与当前源码一致。
 
 在合成测试中，两项首次保存、重复归档、删一项补缺和遇验证暂停的新增请求数依次为 **2、0、1、0**。Chrome 将实际写入的两份样本回读并用 Web Crypto 核对摘要。设置 `V4_WIDE=1` 可运行 512 MiB 加 61 字节的长度进位测试。B 站测试会在本机生成音画，模拟传输并真正合并两段分 P。测试结果只说明本地流程的行为。当前版本没有真实账号全量归档的验证结论。
 
@@ -104,4 +129,4 @@ python3 -m venv .venv
 
 ## English quick start
 
-ClipLoom is a local archive tool for media you own or have permission to save. Load `extension/` as an unpacked Chrome extension for Douyin profiles. On macOS, run `bash mac/build.sh` and open `build/ClipLoom.app` for public Bilibili uploads. Paste a full profile or video URL, select the batch size and start. To check a previous Bilibili batch offline, choose 核对回执… and select its original JSON file. Only the listed files are checked. Open the extension options to verify selected existing files without editing them. The standalone HTML release includes a synthetic demo. Matching the original content requires a trusted historical digest. The interface is in Chinese. Tests use synthetic data. Website changes and access restrictions can prevent downloads.
+ClipLoom is a local archive tool for media you own or have permission to save. Load `extension/` as an unpacked Chrome extension for Douyin profiles. On macOS, run `bash mac/build.sh` and open `build/ClipLoom.app` for public Bilibili uploads. Choose 离线示例 for a four-step offline demonstration with synthetic files. To archive your own media, paste a full profile or video URL, select the batch size and start. To check a previous Bilibili batch offline, choose 核对回执… and select its original JSON file. Only the listed files are checked. Open the extension options to verify selected existing files without editing them. The standalone HTML release includes a synthetic demo. Matching the original content requires a trusted historical digest. The interface is in Chinese. Tests use synthetic data. Website changes and access restrictions can prevent downloads.
