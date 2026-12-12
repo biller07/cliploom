@@ -226,7 +226,7 @@ def file_record(path, expected=None):
         expected = media_stamp(path)
     digest = hashlib.sha256()
     size = 0
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
         if signature(os.fstat(stream.fileno())) != expected:
             raise Stop(CHANGED)
         while chunk := stream.read(CHUNK):
@@ -272,6 +272,96 @@ def save_receipt(root, uid, records, *, recheck=None):
         if pending:
             pending.unlink(missing_ok=True)
     return output
+
+
+def inspect_receipt(receipt):
+    """Check exactly one native receipt against its adjacent UID directory offline."""
+    invalid = '请选择原始 ClipLoom-回执目录中未经改名或修改的 B 站回执。'
+    receipt = Path(receipt).absolute()
+    match = re.fullmatch(fr'UID_({UID})-([0-9a-f]{{20}})\.json', receipt.name)
+    if not match or receipt.parent.name != RECEIPTS or receipt.parent.is_symlink():
+        raise Stop(invalid)
+    limit = 32 * 1024 * 1024
+    original = media_stamp(receipt)
+    with os.fdopen(os.open(receipt, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+        if signature(os.fstat(source.fileno())) != original:
+            raise Stop(CHANGED)
+        raw = source.read(limit + 1)
+    if len(raw) > limit or hashlib.sha256(raw).hexdigest()[:20] != match[2]:
+        raise Stop(invalid)
+    try:
+        payload = json.loads(raw.decode('utf-8'))
+        # Native snapshots use one deterministic layout, with no repeated keys.
+        if (type(payload) is not dict or set(payload) != {'version', 'files'}
+                or type(payload['version']) is not int or payload['version'] != 1
+                or type(payload['files']) is not list or not payload['files']
+                or raw != (json.dumps(payload, indent=2) + '\n').encode()):
+            raise Stop(invalid)
+        names = set()
+        for item in payload['files']:
+            if (type(item) is not dict or set(item) != {'name', 'bytes', 'sha256'}
+                    or type(item['name']) is not str
+                    or not re.fullmatch(fr'{BV}(?:_p{PART})?\.mp4', item['name'])
+                    or item['name'].casefold() in names
+                    or type(item['bytes']) is not int or item['bytes'] <= 0
+                    or type(item['sha256']) is not str or not re.fullmatch('[0-9a-f]{64}', item['sha256'])):
+                raise Stop(invalid)
+            names.add(item['name'].casefold())
+    except (ValueError, RecursionError):
+        raise Stop(invalid) from None
+    folder = receipt.parent.parent / ('UID_' + match[1])
+    if folder.is_symlink() or not folder.is_dir():
+        raise Stop('找不到对应的普通 UID 目录，请检查归档位置。')
+    directory_stamp = signature(folder.lstat())[:2]
+    rows, stamps = {}, {}
+    for number, item in enumerate(payload['files'], 1):
+        name = item['name']
+        path = folder / name
+        print(f'只读核对 · {number} / {len(names)}')
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            rows[name] = '缺失'
+            stamps[path] = None
+            continue
+        except OSError:
+            rows[name] = '未确认'
+            continue
+        if not stat.S_ISREG(info.st_mode) or folder.is_symlink():
+            rows[name] = '未确认'
+            continue
+        try:
+            stamps[path] = signature(info)
+            if info.st_size != item['bytes']:
+                rows[name] = '不符'
+            else:
+                rows[name] = '一致' if file_record(path, stamps[path]) == item else '不符'
+        except (OSError, Stop):
+            rows[name] = '未确认'
+    for path, stamp in stamps.items():
+        try:
+            if signature(path.lstat()) != stamp:
+                rows[path.name] = '未确认'
+        except FileNotFoundError:
+            if stamp is not None:
+                rows[path.name] = '未确认'
+        except OSError:
+            rows[path.name] = '未确认'
+    if media_stamp(receipt) != original or signature(folder.lstat())[:2] != directory_stamp:
+        raise Stop('核对期间回执或目录已变化，请等待文件稳定后重试。')
+    return rows
+
+
+def check_local(receipt):
+    rows = inspect_receipt(receipt)
+    for name, result in rows.items():
+        if result != '一致':
+            print(f'{result} · {name}')
+    totals = {label: 0 for label in ('一致', '不符', '缺失', '未确认')}
+    for result in rows.values():
+        totals[result] += 1
+    print('仅限此回执 · ' + '，'.join(f'{key} {count}' for key, count in totals.items()))
+    return 0 if totals['一致'] == len(rows) else 2
 
 
 class Downloads:
@@ -376,30 +466,39 @@ def archive(raw, output, limit, driver, ffmpeg):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise Stop('参数错误，请提供链接、目录及非负整数数量。')
+        raise Stop('参数错误。核对时只传入回执，归档时提供链接、目录及非负整数数量。')
 
 
 def main(argv=None):
+    verifying = False
     try:
         parser = Parser(allow_abbrev=False)
-        parser.add_argument('--check', action='store_true')
-        parser.add_argument('--url')
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument('--check', action='store_true')
+        mode.add_argument('--url')
+        mode.add_argument('--verify-receipt')
         parser.add_argument('--output')
-        parser.add_argument('--limit', type=int, default=5)
+        parser.add_argument('--limit', type=int)
         args = parser.parse_args(argv)
+        verifying = args.verify_receipt is not None
+        if verifying:
+            if args.output is not None or args.limit is not None or not args.verify_receipt:
+                raise Stop('只读核对只需选择一份回执。')
+            return check_local(args.verify_receipt)
         if args.check:
             environment()
             print('环境正常 · 投稿、视频解析器和 FFmpeg 均可用。')
             return 0
-        if not args.output or not args.url or args.limit < 0:
+        limit = 5 if args.limit is None else args.limit
+        if not args.output or not args.url or limit < 0:
             parser.error('')
         canonical(args.url)
-        archive(args.url, args.output, args.limit, *environment())
+        archive(args.url, args.output, limit, *environment())
         return 0
     except Stop as exc:
         print(str(exc))
     except KeyboardInterrupt:
-        print('已停止，可使用相同目录及链接继续。')
+        print('已取消核对，未生成最终结果。' if verifying else '已停止，可使用相同目录及链接继续。')
         return 130
     except OSError as exc:
         print('磁盘空间不足。' if exc.errno == errno.ENOSPC else '无法访问文件，请检查保存位置和权限。')

@@ -11,9 +11,11 @@
 | Chrome 扩展 | 抖音作者主页的视频、图集、实况片段 | 作品 ID、类型、图序、字节数及修改时间 |
 | Mac 程序 | B 站 UP 主普通公开投稿、单条视频、分 P | UID、视频编号、分 P、文件存在性和音视频开头可解码性 |
 
+**0.5.0 更新**　Mac 版可以用已有的 B 站回执在本地核对分 P，列出所有异常。支持 0.4.0 生成的原始回执。抖音扩展功能与独立核对页沿用上一版。
+
 **0.4.0 更新**　抖音扩展增加旧文件只读核对。Mac 程序在生成或复用回执前复查整批文件，成功后可在访达定位该次回执。
 
-[下载独立核对页](https://github.com/biller07/cliploom/releases/download/v0.4.0/ClipLoom-Verify-0.4.0.html) · 用桌面 Chrome 打开，直接体验合成示例，无需登录或安装扩展。
+[下载独立核对页](https://github.com/biller07/cliploom/releases/download/v0.5.0/ClipLoom-Verify-0.5.0.html) · 用桌面 Chrome 打开，直接体验合成示例，无需登录或安装扩展。
 
 **0.3.0 更新**　抖音扩展为新写入的文件计算 SHA-256，Mac 程序在 B 站归档结束后生成本地 SHA-256 回执。两种清单均可用本机 Receipt Lens 检查。
 
@@ -59,6 +61,12 @@ open build/ClipLoom.app
 
 不识别短链、专享内容、直播或隐藏合集。已有 MP4 的开头音画检测失败会停止，请先把异常文件移到别处，再用同一目录补缺。停止后可以重跑，部分文件能否断点续传取决于上游。程序中的抖音标签提供配套扩展入口。
 
+### 不联网复查一份 B 站回执
+
+在 B 站面板点「核对回执…」，选择 `ClipLoom-回执` 中原始的 `UID_数字-摘要前缀.json`。不需要视频链接。程序只核对该回执列出的 MP4，内容在旁边对应的 UID 目录。若回执只列第 1 个分 P，第 2 个分 P 是否还在不影响结论。点「异常列表」查看与回执不符、找不到或不能确认的项目。核对不会发起下载、改写清单或补齐文件。即使在另一个文件夹选择回执，「定位回执」也会指向所选文件，归档目录保持原样。
+
+命令行可运行 `python3 -I -S -B mac/bili.py --verify-receipt "回执文件路径"`。这条命令只需标准库，退出码 0 表示所列文件都匹配，2 表示存在异常，1 表示无法完成核对，130 表示手动中断。保留原始目录关系、文件名和 JSON 格式，仅使用可信的本机回执。摘要前缀用于检查意外改动，无法证明回执来源。上限为 32 MiB。核对无法锁定文件，发现变化请等待文件稳定后重试。
+
 ### 如何确认两次保存的内容一致
 
 任务成功结束后点「定位回执」，访达会选中本次 JSON。更换目录、重新启动或任务未完成时，点「历史回执」查看已有记录。若刚生成的文件已移走，按钮只打开所在目录。所选目录中的 `ClipLoom-回执` 保存本次选择范围内的文件名、字节数和 SHA-256，文件名包含作者 UID 与摘要前缀。已存在的 MP4 也会在本地重新读取，每次最多读 1 MiB。对相同文件集合和内容复用旧回执，文件内容或选择范围变化时另存新回执。
@@ -88,7 +96,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s mac -p 'test_*.py' -v
 ```
 
-独立核对页可从已审核的扩展源码重建。执行 `node tests/build-verify.mjs --build`会在 `build/` 生成 `ClipLoom-Verify-0.4.0.html`。仅运行 `node tests/build-verify.mjs` 可核对该文件是否与当前源码一致。
+独立核对页可从已审核的扩展源码重建。执行 `node tests/build-verify.mjs --build`会在 `build/` 生成 `ClipLoom-Verify-0.5.0.html`。仅运行 `node tests/build-verify.mjs` 可核对该文件是否与当前源码一致。
 
 在合成测试中，两项首次保存、重复归档、删一项补缺和遇验证暂停的新增请求数依次为 **2、0、1、0**。Chrome 将实际写入的两份样本回读并用 Web Crypto 核对摘要。设置 `V4_WIDE=1` 可运行 512 MiB 加 61 字节的长度进位测试。B 站测试会在本机生成音画，模拟传输并真正合并两段分 P。测试结果只说明本地流程的行为。当前版本没有真实账号全量归档的验证结论。
 
@@ -96,4 +104,4 @@ python3 -m venv .venv
 
 ## English quick start
 
-ClipLoom is a local archive tool for media you own or have permission to save. Load `extension/` as an unpacked Chrome extension for Douyin profiles. On macOS, run `bash mac/build.sh` and open `build/ClipLoom.app` for public Bilibili uploads. Paste a full profile or video URL, select the batch size and start. Open the extension options to verify selected existing files without editing them. The standalone HTML release includes a synthetic demo. Matching the original content requires a trusted historical digest. The interface is in Chinese. Tests use synthetic data. Website changes and access restrictions can prevent downloads.
+ClipLoom is a local archive tool for media you own or have permission to save. Load `extension/` as an unpacked Chrome extension for Douyin profiles. On macOS, run `bash mac/build.sh` and open `build/ClipLoom.app` for public Bilibili uploads. Paste a full profile or video URL, select the batch size and start. To check a previous Bilibili batch offline, choose 核对回执… and select its original JSON file. Only the listed files are checked. Open the extension options to verify selected existing files without editing them. The standalone HTML release includes a synthetic demo. Matching the original content requires a trusted historical digest. The interface is in Chinese. Tests use synthetic data. Website changes and access restrictions can prevent downloads.

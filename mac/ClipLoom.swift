@@ -36,6 +36,12 @@ final class Job: ObservableObject {
     @Published var busy = false
     @Published var stopping = false
     @Published private(set) var lastReceipt: String?
+    @Published private(set) var checkedReceipt: URL?
+    var receiptFolder: URL {
+        checkedReceipt?.deletingLastPathComponent() ?? directory.appendingPathComponent("ClipLoom-回执",isDirectory:true)
+    }
+    var receiptToReveal: String? { checkedReceipt?.lastPathComponent ?? lastReceipt }
+    @Published private(set) var issues: [String] = []
     private var pendingReceipt: String?
     var process: Process?
     var url: String { address.trimmingCharacters(in:.whitespacesAndNewlines) }
@@ -47,6 +53,9 @@ final class Job: ObservableObject {
         panel.prompt = "保存到这里"
         if panel.runModal() == .OK, let folder = panel.url, directory != folder {
             lastReceipt = nil
+            checkedReceipt = nil
+            issues = []
+            lines = ["已切换归档目录。请选择回执或输入链接。"]
             directory = folder
         }
     }
@@ -61,30 +70,77 @@ final class Job: ObservableObject {
     func start() {
         guard !busy && allowed(url) else { return }
         lastReceipt = nil
+        run(nil)
+    }
+    func verifyReceipt() {
+        guard !busy else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        panel.canCreateDirectories = false
+        panel.directoryURL = receiptFolder
+        panel.message = "选择原始 B 站 JSON 回执。仅检查列出的 MP4，不下载、不改写。"
+        panel.prompt = "只读核对"
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        verifySelection(file)
+    }
+    func verifySelection(_ file: URL) {
+        guard !busy else { return }
+        guard file.isFileURL, validReceiptName(file.lastPathComponent),
+              file.deletingLastPathComponent().lastPathComponent == "ClipLoom-回执" else {
+            issues = []
+            checkedReceipt = nil
+            lines = ["请选择 ClipLoom-回执目录中的原始 JSON 文件。"]
+            return
+        }
+        run(file)
+    }
+    private func run(_ receipt: URL?) {
+        let checking = receipt != nil
+        checkedReceipt = receipt
+        issues = []
         pendingReceipt = nil
         let p = Process(), pipe = Pipe()
         guard let python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"].first(where: {
             FileManager.default.isExecutableFile(atPath:$0)
         }) else { lines = ["缺少 Python 3.10+，请按 README 重新构建。"]; return }
         p.executableURL = URL(fileURLWithPath:python)
-        p.arguments = ["-I","-B","-u",resources.appendingPathComponent("launch.py").path,
-                       "--url",url,"--output",directory.path,"--limit",String(limit)]
+        let args = receipt.map { ["--verify-receipt",$0.path] } ??
+            ["--url",url,"--output",directory.path,"--limit",String(limit)]
+        let launcher = checking ? ["-S",resources.appendingPathComponent("bili.py").path]
+                                : [resources.appendingPathComponent("launch.py").path]
+        p.arguments = ["-I","-B","-u"] + launcher + args
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         do {
-            try FileManager.default.createDirectory(at:directory, withIntermediateDirectories:true)
+            if !checking { try FileManager.default.createDirectory(at:directory, withIntermediateDirectories:true) }
             try p.run()
         } catch { lines = ["启动失败。请检查保存权限和运行环境。"]; return }
         process = p
         busy = true
         stopping = false
-        lines = ["正在读取公开投稿…"]
+        lines = [checking ? "正在只读核对所选回执…" : "正在读取公开投稿…"]
         DispatchQueue.global(qos:.userInitiated).async {
             var pending = Data()
+            var findings = [String]()
+            var lastProgress = -1.0
             func show(_ line:String) {
                 let clean = String(line.trimmingCharacters(in:.whitespacesAndNewlines).prefix(220))
                 if !clean.isEmpty {
+                    if checking {
+                        if ["不符 · ","缺失 · ","未确认 · "].contains(where: { clean.hasPrefix($0) }) {
+                            findings.append(clean)
+                            return
+                        }
+                        if clean.hasPrefix("只读核对 · ") {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            guard now - lastProgress >= 0.1 else { return }
+                            lastProgress = now
+                        }
+                    }
                     DispatchQueue.main.async {
                         if let name = receiptName(clean) { self.pendingReceipt = name }
                         self.lines = Array((self.lines + [clean]).suffix(6))
@@ -102,11 +158,27 @@ final class Job: ObservableObject {
             }
             show(String(decoding:pending,as:UTF8.self))
             p.waitUntilExit()
+            let completed = findings
             DispatchQueue.main.async {
-                let state = self.stopping ? "已停止，可用相同链接和目录继续。" :
-                    (p.terminationStatus == 0 ? "本次任务已结束。" : "任务未完成，请查看上方提示。")
+                let state: String
+                if checking {
+                    let summary = self.lines.last?.hasPrefix("仅限此回执 · ") == true
+                    let consistent = (p.terminationStatus == 0 && completed.isEmpty) ||
+                        (p.terminationStatus == 2 && !completed.isEmpty)
+                    if self.stopping || p.terminationReason != .exit || !consistent || !summary {
+                        self.issues = []
+                        if self.stopping { self.lines = [] }
+                        state = self.stopping ? "已取消核对。" : "核对未完成，请查看上方提示。"
+                    } else {
+                        self.issues = completed
+                        state = p.terminationStatus == 0 ? "回执内所有文件均一致。" : "请查看异常列表。本次未写入文件。"
+                    }
+                } else {
+                    state = self.stopping ? "已停止，可用相同链接和目录继续。" :
+                        (p.terminationStatus == 0 ? "本次任务已结束。" : "任务未完成，请查看上方提示。")
+                }
                 self.lines = Array((self.lines + [state]).suffix(6))
-                if !self.stopping && p.terminationStatus == 0 { self.lastReceipt = self.pendingReceipt }
+                if !checking && !self.stopping && p.terminationStatus == 0 { self.lastReceipt = self.pendingReceipt }
                 self.pendingReceipt = nil
                 self.busy = false
                 self.stopping = false
@@ -119,13 +191,14 @@ final class Job: ObservableObject {
 struct Desk: View {
     @ObservedObject var job: Job
     private var receipts: URL? {
-        let folder = job.directory.appendingPathComponent("ClipLoom-回执", isDirectory:true)
+        let folder = job.receiptFolder
         guard let props = try? folder.resourceValues(forKeys:[.isDirectoryKey, .isSymbolicLinkKey]),
               props.isDirectory == true, props.isSymbolicLink == false else { return nil }
         return folder
     }
     @State var mode = 0
     @State var copied = false
+    @State private var showIssues = false
     private let mint = Color(red:0.04,green:0.42,blue:0.36)
     var body: some View {
         VStack(alignment:.leading,spacing:19) {
@@ -133,7 +206,7 @@ struct Desk: View {
                 Image(systemName:"square.stack.3d.up.fill").font(.title).foregroundColor(mint)
                 Text("ClipLoom").font(.system(size:25,weight:.bold,design:.rounded))
                 Spacer()
-                Text("本地归档  /  0.4").font(.caption).foregroundColor(.secondary)
+                Text("本地归档  /  0.5").font(.caption).foregroundColor(.secondary)
             }
             Picker("平台",selection:$mode) {
                 Text("B 站  ·  投稿与单片").tag(0)
@@ -159,9 +232,14 @@ struct Desk: View {
                         Text("全部").tag(0)
                     }.labelsHidden().frame(width:104)
                     Spacer()
+                    Button("核对回执…"){ job.verifyReceipt() }
+                        .help("在本机只读核对指定回执中的 MP4，无需视频链接")
                     Button("更换目录…"){ job.choose() }
                 }.disabled(job.busy)
-                Text(job.directory.path).font(.caption).lineLimit(1).truncationMode(.middle).foregroundColor(.secondary)
+                VStack(alignment:.leading,spacing:4) {
+                    Text("归档目录 · " + job.directory.path)
+                    if let file = job.checkedReceipt { Text("所选回执 · " + file.path).help(file.path) }
+                }.font(.caption).lineLimit(1).truncationMode(.middle).foregroundColor(.secondary)
                 VStack(alignment:.leading,spacing:5) {
                     ForEach(job.lines.indices, id: \.self) { i in
                         Text(job.lines[i]).lineLimit(1).font(.system(size:12,design:.monospaced)).textSelection(.enabled)
@@ -170,17 +248,30 @@ struct Desk: View {
                     .background(Color.secondary.opacity(0.08)).cornerRadius(12)
                 HStack {
                     if job.busy { ProgressView().controlSize(.small) }
-                    Button("打开目录") { NSWorkspace.shared.open(job.directory) }
+                    Button("归档目录") { NSWorkspace.shared.open(job.directory) }
                         .disabled(!FileManager.default.fileExists(atPath:job.directory.path))
-                    Button(job.lastReceipt == nil ? "历史回执" : "定位回执") {
+                    Button(job.receiptToReveal == nil ? "历史回执" : "定位回执") {
                         guard let folder = receipts else { return }
-                        if let file = receiptTarget(in:folder, name:job.lastReceipt) {
+                        if let file = receiptTarget(in:folder, name:job.receiptToReveal) {
                             NSWorkspace.shared.activateFileViewerSelecting([file])
                         } else {
                             NSWorkspace.shared.open(folder)
                         }
                     }.disabled(job.busy || receipts == nil)
-                     .help("成功后在访达中选中本次回执，其他情况下打开历史回执目录")
+                     .help("在访达中选中核对或归档的回执，找不到文件时打开对应目录")
+                    if !job.busy && !job.issues.isEmpty {
+                        Button("异常列表"){ showIssues = true }
+                            .sheet(isPresented:$showIssues) {
+                                VStack(alignment:.leading,spacing:12) {
+                                    Text("本次核对 · 需复查 \(job.issues.count) 项").font(.headline)
+                                    List(job.issues,id:\.self) { line in
+                                        Text(line).font(.body.monospaced()).textSelection(.enabled)
+                                    }
+                                    Text("仅限所选回执中的文件。未自动下载、修改或删除。").font(.caption)
+                                    Button("关闭"){ showIssues = false }.keyboardShortcut(.cancelAction)
+                                }.padding().frame(width:465,height:360)
+                            }
+                    }
                     Spacer()
                     if job.busy {
                         Button(job.stopping ? "正在停止…" : "停止"){ job.stop() }.disabled(job.stopping)
@@ -208,7 +299,7 @@ struct Desk: View {
                 Text("扩展只在电脑 Chrome 中工作，移动或替换 App 后请重新加载。").font(.caption).foregroundColor(.secondary)
             }
             Spacer(minLength:0)
-        }.padding(26).frame(width:565,height:540)
+        }.padding(26).frame(width:565,height:566)
     }
 }
 final class AppDelegate: NSObject, NSApplicationDelegate {
