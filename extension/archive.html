@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ClipLoom · 抖音作品归档</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.7 system-ui,sans-serif;color:#182a26;background:#f6f6f1;min-height:100vh;display:grid;align-content:center}
+main{width:min(640px,92vw);margin:40px auto}
+header,footer,.tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{font-weight:700;font-size:20px;letter-spacing:-.6px;margin-bottom:22px}
+header small{margin-left:auto;font:12px ui-monospace,monospace;letter-spacing:.4px}
+header svg{width:36px;height:36px}
+section{background:#fff;border:1px solid #dbe3db;border-radius:22px;padding:clamp(20px,5vw,42px);box-shadow:0 22px 45px #283e3608}
+h1{font-size:clamp(23px,5vw,32px);letter-spacing:-1px;margin:0 0 8px}
+button{font:inherit;border:1px solid #d8e0db;border-radius:9px;padding:9px 17px;background:white;color:inherit;cursor:pointer}
+button:hover{box-shadow:0 0 0 3px #0c635819}
+#choose,#retry{background:#10685b;color:#fff;border-color:#10685b;font-weight:600}
+#state{white-space:pre-wrap;min-height:54px;overflow-wrap:anywhere;color:#475852}
+#files{font-size:13px;color:#47635b;overflow-wrap:anywhere}
+progress{accent-color:#177962;width:100%;height:12px}
+.tools{margin-top:24px}
+footer{color:#5b706b;font-size:13px;margin-top:17px}
+footer:before{content:'';width:7px;height:7px;background:#188069;border-radius:100%}
+[hidden]{display:none!important}
+</style></head>
+<body><main><header>
+<svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#10685b"/><path fill="#e4f9b3" d="m6 14 12-7 12 7-12 7z"/><path fill="none" stroke="white" stroke-width="2" d="m7 19 11 6 11-6M7 24l11 6 11-6"/></svg>
+ClipLoom <small>DOUYIN  /  0.2</small></header>
+<section>
+<h1>抖音作品归档</h1>
+<div id="state" role="status">正在读取保存目录…</div>
+<p id="files"></p><progress id="progress" aria-label="作品归档进度" hidden></progress>
+<div class="tools">
+<button id="choose" hidden>选择本地归档目录</button>
+<button id="retry" hidden>再次归档</button>
+<button id="change" hidden>更换目录</button>
+<button id="stop" hidden>暂停归档</button>
+</div></section>
+<footer>仅在本机保存。请只归档自己拥有或获准保存的作品。</footer>
+</main><script type="module" src="archive.js"></script></body></html>

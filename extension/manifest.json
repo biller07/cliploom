@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "ClipLoom · 抖音主页归档",
+  "description": "一键归档获准保存的主页视频、图集与实况。清单保存在本机，支持暂停和补缺。",
+  "version": "0.2.0",
+  "minimum_chrome_version": "111",
+  "permissions": [
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.douyin.com/*",
+    "https://*.douyinvod.com/*",
+    "https://*.douyinpic.com/*",
+    "https://*.douyinstatic.com/*",
+    "https://*.byteimg.com/*",
+    "https://*.bytecdn.cn/*",
+    "https://*.amemv.com/*",
+    "https://*.snssdk.com/*",
+    "https://*.zjcdn.com/*",
+    "https://*.bytedance.com/*",
+    "https://*.douyin.com/*"
+  ],
+  "background": {
+    "service_worker": "start.js"
+  },
+  "action": {
+    "default_title": "归档当前抖音博主"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.douyin.com/*"
+      ],
+      "js": [
+        "observe.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.douyin.com/*"
+      ],
+      "js": [
+        "button.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

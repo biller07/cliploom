@@ -1,0 +1,213 @@
+import SwiftUI
+import AppKit
+
+private let resources = Bundle.main.resourceURL!
+private let authorPath = "^https://space[.]bilibili[.]com/[0-9]+(/(upload/)?video)?/?([?#].*)?$"
+private let videoPath = "^https://www[.]bilibili[.]com/video/(BV[A-Za-z0-9]{10}|av[0-9]+)/?([?#].*)?$"
+func allowed(_ value: String) -> Bool {
+    [authorPath, videoPath].contains { value.range(of:$0, options:.regularExpression) != nil }
+}
+
+final class Job: ObservableObject {
+    @Published var address = ""
+    @Published var limit = 5
+    @Published var directory = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appendingPathComponent("ClipLoom")
+    @Published var lines = ["准备好了。请只保存自己拥有或获准归档的作品。"]
+    @Published var busy = false
+    @Published var stopping = false
+    var process: Process?
+    var url: String { address.trimmingCharacters(in:.whitespacesAndNewlines) }
+    func choose() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "保存到这里"
+        if panel.runModal() == .OK, let folder = panel.url { directory = folder }
+    }
+    func stop() {
+        guard let p = process, p.isRunning else { return }
+        stopping = true
+        p.interrupt()
+        DispatchQueue.main.asyncAfter(deadline: .now()+4) {
+            if p.isRunning { p.terminate() }
+        }
+    }
+    func start() {
+        guard !busy && allowed(url) else { return }
+        let p = Process(), pipe = Pipe()
+        guard let python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"].first(where: {
+            FileManager.default.isExecutableFile(atPath:$0)
+        }) else { lines = ["缺少 Python 3.10+，请按 README 重新构建。"]; return }
+        p.executableURL = URL(fileURLWithPath:python)
+        p.arguments = ["-I","-B","-u",resources.appendingPathComponent("launch.py").path,
+                       "--url",url,"--output",directory.path,"--limit",String(limit)]
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        do {
+            try FileManager.default.createDirectory(at:directory, withIntermediateDirectories:true)
+            try p.run()
+        } catch { lines = ["启动失败。请检查保存权限和运行环境。"]; return }
+        process = p
+        busy = true
+        stopping = false
+        lines = ["正在读取公开投稿…"]
+        DispatchQueue.global(qos:.userInitiated).async {
+            var pending = Data()
+            func show(_ line:String) {
+                let clean = String(line.trimmingCharacters(in:.whitespacesAndNewlines).prefix(220))
+                if !clean.isEmpty {
+                    DispatchQueue.main.async { self.lines = Array((self.lines + [clean]).suffix(6)) }
+                }
+            }
+            while true {
+                let chunk = pipe.fileHandleForReading.availableData
+                if chunk.isEmpty { break }
+                pending.append(chunk)
+                while let end = pending.firstIndex(of:10) {
+                    show(String(decoding:pending[..<end],as:UTF8.self))
+                    pending.removeSubrange(...end)
+                }
+            }
+            show(String(decoding:pending,as:UTF8.self))
+            p.waitUntilExit()
+            DispatchQueue.main.async {
+                let state = self.stopping ? "已停止，可用相同链接和目录继续。" :
+                    (p.terminationStatus == 0 ? "本次任务已结束。" : "任务未完成，请查看上方提示。")
+                self.lines = Array((self.lines + [state]).suffix(6))
+                self.busy = false
+                self.stopping = false
+                self.process = nil
+            }
+        }
+    }
+}
+
+struct Desk: View {
+    @ObservedObject var job: Job
+    @State var mode = 0
+    @State var copied = false
+    private let mint = Color(red:0.04,green:0.42,blue:0.36)
+    var body: some View {
+        VStack(alignment:.leading,spacing:19) {
+            HStack(spacing:10) {
+                Image(systemName:"square.stack.3d.up.fill").font(.title).foregroundColor(mint)
+                Text("ClipLoom").font(.system(size:25,weight:.bold,design:.rounded))
+                Spacer()
+                Text("本地归档  /  0.2").font(.caption).foregroundColor(.secondary)
+            }
+            Picker("平台",selection:$mode) {
+                Text("B 站  ·  投稿与单片").tag(0)
+                Text("抖音  ·  主页扩展").tag(1)
+            }.labelsHidden().pickerStyle(.segmented).disabled(job.busy)
+            if mode == 0 {
+                VStack(alignment:.leading,spacing:8) {
+                    Text("UP 主空间或视频链接").font(.headline)
+                    HStack {
+                        TextField("https://space.bilibili.com/…", text:$job.address)
+                            .textFieldStyle(.roundedBorder).onSubmit { job.start() }
+                        Button("粘贴"){ job.address = NSPasteboard.general.string(forType:.string) ?? "" }
+                    }
+                    Text(!job.url.isEmpty && !allowed(job.url) ? "请用浏览器地址栏的完整 HTTPS 链接，短链请先展开。" : "支持公开投稿。数量仅限主页。单片链接带 p 参数时只保存指定分 P。")
+                        .font(.caption).foregroundColor(.secondary)
+                }.disabled(job.busy)
+                HStack {
+                    Text("数量").font(.headline)
+                    Picker("数量",selection:$job.limit) {
+                        Text("1 条").tag(1)
+                        Text("5 条").tag(5)
+                        Text("20 条").tag(20)
+                        Text("全部").tag(0)
+                    }.labelsHidden().frame(width:104)
+                    Spacer()
+                    Button("更换目录…"){ job.choose() }
+                }.disabled(job.busy)
+                Text(job.directory.path).font(.caption).lineLimit(1).truncationMode(.middle).foregroundColor(.secondary)
+                VStack(alignment:.leading,spacing:5) {
+                    ForEach(job.lines.indices, id: \.self) { i in
+                        Text(job.lines[i]).lineLimit(1).font(.system(size:12,design:.monospaced)).textSelection(.enabled)
+                    }
+                }.frame(maxWidth:.infinity,minHeight:118,alignment:.topLeading).padding(14)
+                    .background(Color.secondary.opacity(0.08)).cornerRadius(12)
+                HStack {
+                    if job.busy { ProgressView().controlSize(.small) }
+                    Button("打开目录") { NSWorkspace.shared.open(job.directory) }
+                        .disabled(!FileManager.default.fileExists(atPath:job.directory.path))
+                    Spacer()
+                    if job.busy {
+                        Button(job.stopping ? "正在停止…" : "停止"){ job.stop() }.disabled(job.stopping)
+                    } else {
+                        Button("开始归档"){ job.start() }.disabled(!allowed(job.url)).buttonStyle(.borderedProminent).tint(mint)
+                    }
+                }
+            } else {
+                Text("在作者主页点一下，即可归档作品").font(.title2.bold())
+                Text("第一次使用，在 Chrome 地址栏粘贴下面的地址，开启开发者模式。选择「加载已解压的扩展程序」，把下方打开的 extension 文件夹拖进选择窗口。").lineSpacing(5)
+                HStack {
+                    Text("chrome://extensions").font(.body.monospaced()).textSelection(.enabled)
+                    Spacer()
+                    Button(copied ? "已复制" : "复制地址") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString("chrome://extensions",forType:.string)
+                        copied = true
+                    }
+                }
+                Button("打开扩展所在位置") {
+                    NSWorkspace.shared.activateFileViewerSelecting([resources.appendingPathComponent("extension")])
+                }.buttonStyle(.borderedProminent).tint(mint)
+                Divider()
+                Text("打开抖音作者主页，刷新后点右下角「归档这位博主」。首次选择保存目录，保留清单即可补缺。不要同时启用旧版扩展。").lineSpacing(4)
+                Text("扩展只在电脑 Chrome 中工作，移动或替换 App 后请重新加载。").font(.caption).foregroundColor(.secondary)
+            }
+            Spacer(minLength:0)
+        }.padding(26).frame(width:565,height:540)
+    }
+}
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let job = Job()
+    var window: NSWindow!
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let view = NSHostingController(rootView:Desk(job:job))
+        window = NSWindow(contentViewController:view)
+        window.styleMask = [.titled,.closable,.miniaturizable]
+        window.isReleasedWhenClosed = false
+        window.title = "ClipLoom  ·  作品归档"
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps:true)
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { job.stop() }
+}
+@main struct Launcher {
+    static func main() {
+        if CommandLine.arguments.contains("--check") {
+            precondition(allowed("https://space.bilibili.com/123/upload/video"))
+            precondition(allowed("https://www.bilibili.com/video/BV1234567890/?p=2"))
+            precondition(!allowed("https://space.bilibili.com.invalid/123"))
+            precondition(!allowed("https://www.bilibili.com/video/../"))
+            print("URL checks OK")
+            return
+        }
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.setActivationPolicy(.regular)
+        app.delegate = delegate
+        let menu = NSMenu()
+        let file = NSMenu()
+        file.addItem(withTitle:"退出",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        let fileItem = NSMenuItem()
+        menu.addItem(fileItem)
+        fileItem.submenu = file
+        let edit = NSMenu(title:"编辑")
+        for (name,action,key) in [("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
+            edit.addItem(withTitle:name,action:Selector(action),keyEquivalent:key)
+        }
+        let editItem = NSMenuItem()
+        menu.addItem(editItem)
+        editItem.submenu = edit
+        app.mainMenu = menu
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
